@@ -1,5 +1,18 @@
 import Foundation
 
+/// 进行中行程的快照（App 被杀/重启后恢复用）
+struct TripSnapshot: Codable {
+    var start: Date
+    var km: Double
+    var seconds: Double
+    var fuelL: Double
+    var maxSpeed: Double
+    var harshAccel: Int
+    var harshBrake: Int
+    var points: [TripPoint]
+    var savedAt: Date
+}
+
 /// 历史行程 + 加油记录（JSON 文件持久化在 Application Support/LXObd）
 final class TripStore: ObservableObject {
     @Published var trips: [Trip] = []
@@ -8,6 +21,7 @@ final class TripStore: ObservableObject {
     private let dir: URL
     private var tripsURL: URL { dir.appendingPathComponent("trips.json") }
     private var fuelURL: URL { dir.appendingPathComponent("fuel.json") }
+    private var activeURL: URL { dir.appendingPathComponent("activeTrip.json") }
 
     init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -69,5 +83,20 @@ final class TripStore: ObservableObject {
         fuel.append(FuelRecord(date: Date(), odo: odo, liters: liters, price: (price * 100).rounded() / 100))
         saveFuel()
         return true
+    }
+
+    // MARK: - 进行中行程快照
+
+    func saveActive(_ s: TripSnapshot) {
+        if let d = try? JSONEncoder().encode(s) { try? d.write(to: activeURL, options: .atomic) }
+    }
+
+    func loadActive() -> TripSnapshot? {
+        guard let d = try? Data(contentsOf: activeURL) else { return nil }
+        return try? JSONDecoder().decode(TripSnapshot.self, from: d)
+    }
+
+    func clearActive() {
+        try? FileManager.default.removeItem(at: activeURL)
     }
 }

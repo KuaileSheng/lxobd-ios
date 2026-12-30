@@ -7,6 +7,7 @@ final class LocationManager: NSObject, ObservableObject, CLLocationManagerDelega
     @Published var authStatus: CLAuthorizationStatus = .notDetermined
     @Published var running = false
     @Published var lastError: String?
+    @Published var current: CLLocationCoordinate2D?
 
     private let manager = CLLocationManager()
     private let maxPoints = 20000
@@ -72,6 +73,7 @@ final class LocationManager: NSObject, ObservableObject, CLLocationManagerDelega
         var changed = false
         for loc in locations {
             guard loc.horizontalAccuracy >= 0, loc.horizontalAccuracy < 60 else { continue }
+            current = loc.coordinate
             let v = max(0, loc.speed) * 3.6
             let p = TripPoint(lat: loc.coordinate.latitude, lon: loc.coordinate.longitude, v: v, t: loc.timestamp.timeIntervalSince1970)
             points.append(p)

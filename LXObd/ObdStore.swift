@@ -1,44 +1,68 @@
 import Foundation
 import AudioToolbox
+import UIKit
+import Combine
 
-/// OBD 会话：BLE 连接 → ELM327 初始化 → 探测 PID → 轮询 → 衍生计算 / 行程记录 / 报警 / 熄火断开
+/// OBD 会话：BLE 连接 → ELM327 初始化 → 探测 PID → 轮询 → 衍生计算 / 行程状态机 / 性能测试 / 报警 / 断线重连
 @MainActor
 final class ObdStore: ObservableObject {
     @Published var live = LiveData()
     @Published private(set) var logs: [String] = []
+    @Published var trends: [String: [Double]] = [:]
+    @Published private(set) var reconnecting = false
 
     let ble = BleManager()
     let settings: SettingsStore
     let trips: TripStore
     let location: LocationManager
 
-    private var pollTask: Task<Void, Never>?
-    private var wantConnected = false
-    private var supportedPids: [String] = []
-    private var pollPause = false
-    private var lastDerivedAt = Date()
-    private var lastSpeedForG: Double?
-    private var gSmooth = 0.0
-    private var harshState = 0
-    private var alarmSince: [Date?] = Array(repeating: nil, count: 6)
-    private var engineOffSince: Date?
-    private var accelStartAt = Date()
+    var pollTask: Task<Void, Never>?
+    var reconnectTask: Task<Void, Never>?
+    var wantConnected = false
+    var supportedPids: [String] = []
+    var pollPause = false
+    var lastDerivedAt = Date()
+    var lastSpeedForG: Double?
+    var gSmooth = 0.0
+    var harshState = 0
+    var alarmSince: [Date?] = Array(repeating: nil, count: 6)
+    // 行程状态机（TripRecorder.swift）
+    var autoStartArmed = true
+    var ignitionOnSince: Date?
+    var engineOffSince: Date?
+    var engineOffDisconnectSince: Date?
+    var lastSnapshotAt = Date.distantPast
+    // 性能测试
+    var accelStartAt = Date()
+    var accelWaitStop = false
+    var brakeStartAt = Date()
+    var brakePrevSpeed = 0.0
+    var brakeTimeoutAt: Date?
+    private var bleCancellable: AnyCancellable?
 
     init(settings: SettingsStore, trips: TripStore, location: LocationManager) {
         self.settings = settings
         self.trips = trips
         self.location = location
         live.accelBest = settings.accelBest
+        live.brakeBestM = settings.brakeBestM
         ble.onUnexpectedDisconnect = { [weak self] in
             Task { @MainActor in self?.handleUnexpectedDisconnect() }
         }
+        // 转发 BleManager 的变化（设备列表 / 扫描状态 / 蓝牙状态）给界面
+        bleCancellable = ble.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        restoreActiveTrip()
     }
 
     // MARK: - 连接
 
+    /// 自动扫描并连接第一个匹配的 OBD 适配器
     func connect() {
         guard !live.connecting, !live.connected else { return }
         wantConnected = true
+        reconnecting = false
         live.connecting = true
         live.status = "扫描 BLE 设备…"
         live.device = "OBD"
@@ -46,35 +70,91 @@ final class ObdStore: ObservableObject {
         live.protocolShort = ""
         live.dtc = nil
         live.vin = ""
+        live.readiness = nil
+        live.freezeFrame = nil
         addLog("开始扫描 BLE 设备")
-        ble.connect { [weak self] result in
-            Task { @MainActor in
-                guard let self = self else { return }
-                switch result {
-                case .failure(let err):
-                    self.wantConnected = false
-                    self.live.connecting = false
-                    self.live.connected = false
-                    self.live.status = "连接失败：" + err.localizedDescription
-                    self.addLog("连接失败: " + err.localizedDescription)
-                case .success(let name):
-                    self.live.device = name
-                    self.live.status = "初始化 ELM327…"
-                    self.addLog("BLE 已连接 " + name)
-                    self.pollTask?.cancel()
-                    self.pollTask = Task { await self.sessionLoop() }
-                }
+        ble.autoConnect { [weak self] result in
+            Task { @MainActor in self?.handleConnectResult(result) }
+        }
+    }
+
+    /// 扫描设备列表（连接页）
+    func scanDevices() {
+        guard !live.connected, !live.connecting else { return }
+        live.status = "扫描 BLE 设备…"
+        ble.scan()
+    }
+
+    func stopScanDevices() {
+        ble.stopScan()
+        if !live.connected { live.status = "未连接" }
+    }
+
+    /// 连接扫描列表里选中的设备
+    func connect(to device: BleManager.DiscoveredDevice) {
+        guard !live.connected, !live.connecting else { return }
+        wantConnected = true
+        reconnecting = false
+        live.connecting = true
+        live.status = "连接 \(device.name)…"
+        live.device = device.name
+        addLog("连接设备 " + device.name)
+        ble.connect(device: device) { [weak self] result in
+            Task { @MainActor in self?.handleConnectResult(result) }
+        }
+    }
+
+    private func handleConnectResult(_ result: Result<String, Error>) {
+        switch result {
+        case .failure(let err):
+            live.connecting = false
+            live.connected = false
+            if reconnecting && wantConnected {
+                live.status = "连接断开，正在重连…"
+                scheduleReconnect(after: 4)
+            } else {
+                wantConnected = false
+                live.status = "连接失败：" + err.localizedDescription
+                addLog("连接失败: " + err.localizedDescription)
+            }
+        case .success(let name):
+            live.device = name
+            live.connecting = true
+            live.status = "初始化 ELM327…"
+            addLog("BLE 已连接 " + name)
+            pollTask?.cancel()
+            pollTask = Task { await self.sessionLoop() }
+        }
+    }
+
+    private func scheduleReconnect(after seconds: Double) {
+        reconnectTask?.cancel()
+        reconnectTask = Task { [weak self] in
+            guard let self = self else { return }
+            try? await Task.sleep(nanoseconds: UInt64(max(0.5, seconds) * 1_000_000_000))
+            if Task.isCancelled { return }
+            guard self.wantConnected, !self.live.connected else { return }
+            self.live.status = "正在重连…"
+            self.ble.autoConnect { [weak self] result in
+                Task { @MainActor in self?.handleConnectResult(result) }
             }
         }
     }
 
+    /// 用户手动断开：保存当前行程并停止重连
     func disconnect() {
         if live.connected || live.connecting { addLog("已断开连接") }
+        wantConnected = false
+        reconnecting = false
+        reconnectTask?.cancel(); reconnectTask = nil
+        if live.tripActive || live.tripPhase != .idle { finishTrip(reason: "手动断开") }
         disconnectInternal(status: "未连接")
     }
 
-    private func disconnectInternal(status: String) {
+    func disconnectInternal(status: String) {
         wantConnected = false
+        reconnecting = false
+        reconnectTask?.cancel(); reconnectTask = nil
         pollTask?.cancel()
         pollTask = nil
         ble.disconnect()
@@ -85,6 +165,7 @@ final class ObdStore: ObservableObject {
         live.alarmText = ""
         alarmSince = Array(repeating: nil, count: 6)
         engineOffSince = nil
+        engineOffDisconnectSince = nil
         lastSpeedForG = nil
         gSmooth = 0
         harshState = 0
@@ -92,21 +173,33 @@ final class ObdStore: ObservableObject {
     }
 
     private func handleUnexpectedDisconnect() {
-        wantConnected = false
         pollTask?.cancel()
         pollTask = nil
         live.connected = false
         live.connecting = false
-        live.status = "连接已断开"
         live.alarmMask = 0
         live.alarmText = ""
         alarmSince = Array(repeating: nil, count: 6)
         engineOffSince = nil
+        engineOffDisconnectSince = nil
         lastSpeedForG = nil
         gSmooth = 0
         harshState = 0
-        location.stop()
-        addLog("BLE 连接已断开")
+        addLog("BLE 连接意外断开")
+        if settings.autoReconnect && wantConnected {
+            reconnecting = true
+            live.connecting = true
+            live.status = "连接断开，正在重连…"
+            scheduleReconnect(after: 2)
+        } else {
+            wantConnected = false
+            live.status = "连接已断开"
+            if live.tripActive || live.tripPhase != .idle {
+                finishTrip(reason: "连接断开")
+            } else {
+                location.stop()
+            }
+        }
     }
 
     // MARK: - 会话循环
@@ -129,8 +222,14 @@ final class ObdStore: ObservableObject {
             live.connected = false
             live.status = "ELM 初始化失败：" + error.localizedDescription
             addLog("ELM 初始化失败: " + error.localizedDescription)
-            wantConnected = false
             ble.disconnect()
+            if settings.autoReconnect && wantConnected {
+                reconnecting = true
+                live.status = "初始化失败，正在重连…"
+                scheduleReconnect(after: 5)
+            } else {
+                wantConnected = false
+            }
             return
         }
 
@@ -159,11 +258,11 @@ final class ObdStore: ObservableObject {
         live.connected = true
         live.connecting = false
         live.status = "已连接"
+        reconnecting = false
+        notifySuccess()
         lastDerivedAt = Date()
         lastSpeedForG = nil
-        if !live.tripActive {
-            startTrip()
-        } else {
+        if live.tripActive {
             location.start()
         }
         if settings.autoReadDtc {
@@ -187,11 +286,15 @@ final class ObdStore: ObservableObject {
             if !wantConnected { break }
             live.cycleMs = Int(Date().timeIntervalSince(t0) * 1000)
             tickDerived()
-            try? await Task.sleep(nanoseconds: 30_000_000)
+            let perf = live.accelArmed || live.brakeArmed
+            try? await Task.sleep(nanoseconds: perf ? 5_000_000 : 30_000_000)
         }
     }
 
     private func pollList() -> [String] {
+        if live.accelArmed || live.brakeArmed {
+            return supportedPids.contains("0D") ? ["0D"] : ["0D"]
+        }
         if settings.pollLite {
             let lite = ["0C", "0D", "05", "42", "11", "04"]
             let f = lite.filter { supportedPids.contains($0) }
@@ -200,7 +303,7 @@ final class ObdStore: ObservableObject {
         return supportedPids
     }
 
-    // MARK: - 衍生计算 / 行程 / 报警
+    // MARK: - 衍生计算 / 报警
 
     private func tickDerived() {
         let now = Date()
@@ -218,18 +321,6 @@ final class ObdStore: ObservableObject {
             live.instantL100 = -1
         }
 
-        // 行程积分（发动机运行或车辆移动时计时）
-        if live.tripActive && (live.rpm > 0 || live.speedKmh > 0) {
-            live.tripSeconds += dt
-            if live.speedKmh > live.tripMaxSpeed { live.tripMaxSpeed = live.speedKmh }
-            if live.speedKmh > 0 {
-                let distKm = live.speedKmh * dt / 3600
-                live.tripKm += distKm
-                if live.fuelRateLh > 0 { live.tripFuelL += live.fuelRateLh * dt / 3600 }
-            }
-            live.avgL100 = live.tripKm > 0.05 ? live.tripFuelL / live.tripKm * 100 : -1
-        }
-
         // G 值 + 急加速 / 急刹车（带迟滞的上升沿计数）
         if let prev = lastSpeedForG, prev >= 0, live.speedKmh >= 0 {
             let dv = (live.speedKmh - prev) / 3.6
@@ -237,7 +328,7 @@ final class ObdStore: ObservableObject {
             g = max(-2, min(2, g))
             gSmooth = gSmooth * 0.7 + g * 0.3
             live.gValue = gSmooth
-            if live.tripActive && live.rpm > 0 {
+            if live.tripPhase == .recording && live.rpm > 0 {
                 if gSmooth > 0.30 && harshState != 1 { live.harshAccel += 1; harshState = 1 }
                 else if gSmooth < -0.32 && harshState != -1 { live.harshBrake += 1; harshState = -1 }
                 else if harshState == 1 && gSmooth < 0.12 { harshState = 0 }
@@ -246,27 +337,138 @@ final class ObdStore: ObservableObject {
         }
         lastSpeedForG = live.speedKmh
 
-        // 0-100 计时
-        if live.accelArmed {
-            if !live.accelRunning && live.speedKmh >= 1 {
-                live.accelRunning = true
-                accelStartAt = now
-            } else if live.accelRunning && live.speedKmh >= 100 {
-                let t = now.timeIntervalSince(accelStartAt)
-                live.accelTime = t
-                if t > 1.5 && (live.accelBest <= 0 || t < live.accelBest) {
-                    live.accelBest = t
-                    settings.accelBest = t
-                }
-                live.accelRunning = false
-                live.accelArmed = false
-            } else if live.accelRunning && live.speedKmh == 0 && now.timeIntervalSince(accelStartAt) > 3 {
+        tickTrip(now: now, dt: dt)
+        tickAccel(now: now)
+        tickBrake(now: now, dt: dt)
+        recordTrends()
+        checkAlerts(now)
+        checkEngineOffDisconnect(now)
+    }
+
+    private func tickAccel(now: Date) {
+        guard live.accelArmed else { return }
+        if live.speedKmh < 0 { return }
+        if accelWaitStop {
+            if live.speedKmh <= 1 { accelWaitStop = false }
+            return
+        }
+        if !live.accelRunning && live.speedKmh >= 1 && live.speedKmh < 100 {
+            live.accelRunning = true
+            accelStartAt = now
+            live.accelElapsed = 0
+        } else if live.accelRunning && live.speedKmh >= 100 {
+            let t = now.timeIntervalSince(accelStartAt)
+            live.accelTime = t
+            live.accelElapsed = t
+            if t > 1.5 && (live.accelBest <= 0 || t < live.accelBest) {
+                live.accelBest = t
+                settings.accelBest = t
+                addLog(String(format: "0-100 最佳成绩 %.2fs", t))
+            }
+            notifySuccess()
+            live.accelRunning = false
+            live.accelArmed = false
+        } else if live.accelRunning {
+            live.accelElapsed = now.timeIntervalSince(accelStartAt)
+            if live.speedKmh == 0 && live.accelElapsed > 3 {
                 live.accelRunning = false
             }
         }
+    }
 
-        checkAlerts(now)
-        checkEngineOff(now)
+    private func tickBrake(now: Date, dt: Double) {
+        guard live.brakeArmed, live.speedKmh >= 0 else { return }
+        let v = live.speedKmh
+        switch live.brakePhase {
+        case 1:
+            if v >= 100 {
+                live.brakePhase = 2
+                addLog("刹车测试就绪：已达 100 km/h，请全力制动")
+            }
+        case 2:
+            if v < 98 {
+                live.brakePhase = 3
+                brakeStartAt = now
+                live.brakeDistM = 0
+                live.brakeTime = 0
+                brakeTimeoutAt = now.addingTimeInterval(30)
+            } else if v < 90 {
+                live.brakePhase = 1
+            }
+        case 3:
+            let avg = max(0, (brakePrevSpeed + v) / 2)
+            live.brakeDistM += avg / 3.6 * dt
+            live.brakeTime = now.timeIntervalSince(brakeStartAt)
+            if v <= 1 {
+                let dist = live.brakeDistM
+                let secs = live.brakeTime
+                if dist > 3 {
+                    if live.brakeBestM <= 0 || dist < live.brakeBestM {
+                        live.brakeBestM = dist
+                        settings.brakeBestM = dist
+                        addLog(String(format: "刹车距离最佳 %.1f m（%.2fs）", dist, secs))
+                    }
+                }
+                notifySuccess()
+                stopBrake(keepResult: true)
+            } else if let t = brakeTimeoutAt, now > t {
+                addLog("刹车测试超时，已取消")
+                stopBrake(keepResult: false)
+            }
+        default:
+            break
+        }
+        brakePrevSpeed = v
+    }
+
+    func toggleAccel() {
+        if live.accelArmed {
+            live.accelArmed = false
+            live.accelRunning = false
+            live.accelTime = -1
+            live.accelElapsed = 0
+            accelWaitStop = false
+        } else {
+            live.accelArmed = true
+            live.accelRunning = false
+            live.accelTime = -1
+            live.accelElapsed = 0
+            accelWaitStop = live.speedKmh > 2
+        }
+    }
+
+    func toggleBrake() {
+        if live.brakeArmed {
+            stopBrake(keepResult: false)
+            return
+        }
+        live.brakeArmed = true
+        live.brakePhase = 1
+        live.brakeDistM = 0
+        live.brakeTime = -1
+        brakePrevSpeed = max(0, live.speedKmh)
+        addLog("刹车距离测试：请加速到 100 km/h 以上")
+    }
+
+    private func stopBrake(keepResult: Bool) {
+        live.brakeArmed = false
+        live.brakePhase = 0
+        brakeTimeoutAt = nil
+        if !keepResult {
+            live.brakeDistM = 0
+            live.brakeTime = -1
+        }
+    }
+
+    func resetBest() {
+        live.accelBest = 0
+        live.brakeBestM = 0
+        live.accelTime = -1
+        live.brakeTime = -1
+        live.brakeDistM = 0
+        settings.accelBest = 0
+        settings.brakeBestM = 0
+        addLog("已清除最佳成绩")
     }
 
     private func checkAlerts(_ now: Date) {
@@ -308,85 +510,41 @@ final class ObdStore: ObservableObject {
         }
     }
 
-    private func checkEngineOff(_ now: Date) {
-        guard settings.engineOffDisconnect else { engineOffSince = nil; return }
-        let off = live.voltageV > 0 && live.voltageV < 13.0 && live.rpm <= 0 && live.speedKmh <= 0
-        if !off { engineOffSince = nil; return }
-        if engineOffSince == nil { engineOffSince = now }
-        if let t = engineOffSince, now.timeIntervalSince(t) >= 300 {
-            engineOffSince = nil
-            addLog("熄火 5 分钟，自动断开")
-            if live.tripActive && settings.autoTrip { endTrip() }
-            disconnectInternal(status: "已熄火，自动断开")
+    private func recordTrends() {
+        var pairs: [(String, Double?)] = []
+        pairs.append(("coolant", live.coolantC == -127 ? nil : live.coolantC))
+        pairs.append(("oil", live.oilC == -127 ? nil : live.oilC))
+        pairs.append(("iat", live.intakeC == -127 ? nil : live.intakeC))
+        pairs.append(("ambient", live.ambientC == -127 ? nil : live.ambientC))
+        pairs.append(("voltage", live.voltageV > 0 ? live.voltageV : nil))
+        pairs.append(("fuel", live.fuelPct >= 0 ? live.fuelPct : nil))
+        pairs.append(("boost", live.boostKpa))
+        pairs.append(("map", live.mapKpa >= 0 ? live.mapKpa : nil))
+        pairs.append(("maf", live.mafGs >= 0 ? live.mafGs : nil))
+        pairs.append(("throttle", live.throttlePct >= 0 ? live.throttlePct : nil))
+        pairs.append(("load", live.loadPct >= 0 ? live.loadPct : nil))
+        pairs.append(("timing", live.timingDeg != -1000 ? live.timingDeg : nil))
+        pairs.append(("lam", live.lambda > 0 ? live.lambda : nil))
+        pairs.append(("afr", live.afr > 0 ? live.afr : nil))
+        pairs.append(("fuelRate", live.fuelRateLh > 0 ? live.fuelRateLh : nil))
+        pairs.append(("distClear", live.distSinceClearKm >= 0 ? live.distSinceClearKm : nil))
+        pairs.append(("stft", live.stftPct != -1000 ? live.stftPct : nil))
+        pairs.append(("ltft", live.ltftPct != -1000 ? live.ltftPct : nil))
+        pairs.append(("runtime", live.runtimeS >= 0 ? live.runtimeS : nil))
+        pairs.append(("instant", live.instantL100 > 0 ? live.instantL100 : nil))
+        pairs.append(("speed", live.speedKmh >= 0 ? live.speedKmh : nil))
+        pairs.append(("rpm", live.rpm >= 0 ? live.rpm : nil))
+        var copy = trends
+        var changed = false
+        for (k, v) in pairs {
+            guard let val = v, val.isFinite else { continue }
+            var arr = copy[k] ?? []
+            arr.append(val)
+            if arr.count > 60 { arr.removeFirst(arr.count - 60) }
+            copy[k] = arr
+            changed = true
         }
-    }
-
-    // MARK: - 行程控制
-
-    func startTrip() {
-        live.tripActive = true
-        live.tripStart = Date()
-        live.tripKm = 0
-        live.tripSeconds = 0
-        live.tripFuelL = 0
-        live.tripMaxSpeed = 0
-        live.harshAccel = 0
-        live.harshBrake = 0
-        live.avgL100 = -1
-        harshState = 0
-        location.resetTrack()
-        location.start()
-        addLog("新行程开始")
-    }
-
-    func endTrip() {
-        guard live.tripActive else { return }
-        live.tripActive = false
-        if live.tripKm >= 0.05 {
-            let pts = location.points
-            let t = Trip(start: live.tripStart, dur: max(1, live.tripSeconds), km: live.tripKm,
-                         fuelL: live.tripFuelL, maxSpeed: live.tripMaxSpeed,
-                         harshAccel: live.harshAccel, harshBrake: live.harshBrake,
-                         score: tripScoreNow(), points: pts)
-            trips.add(t)
-            addLog(String(format: "行程已保存: %.1f km / %.1f L/100km / 评分 %d", live.tripKm, t.avgL100, t.score))
-        }
-        location.stop()
-    }
-
-    private func tripScoreNow() -> Int {
-        max(40, min(100, 100 - live.harshAccel * 8 - live.harshBrake * 12))
-    }
-
-    func newTrip() {
-        if live.tripActive && live.tripKm >= 0.05 { endTrip() }
-        startTrip()
-    }
-
-    func resetTrip() {
-        live.tripKm = 0
-        live.tripSeconds = 0
-        live.tripFuelL = 0
-        live.tripMaxSpeed = 0
-        live.harshAccel = 0
-        live.harshBrake = 0
-        live.avgL100 = -1
-        live.tripStart = Date()
-        harshState = 0
-        location.resetTrack()
-        addLog("行程已清零")
-    }
-
-    func toggleAccel() {
-        if live.accelArmed {
-            live.accelArmed = false
-            live.accelRunning = false
-            live.accelTime = -1
-        } else {
-            live.accelArmed = true
-            live.accelRunning = false
-            live.accelTime = -1
-        }
+        if changed { trends = copy }
     }
 
     // MARK: - 诊断操作
@@ -402,6 +560,61 @@ final class ObdStore: ObservableObject {
         live.dtc = d
         live.dtcReadAt = Date()
         addLog("读故障码: 存储 \(d.stored.count) 待定 \(d.pending.count) 永久 \(d.permanent.count)")
+
+        // 就绪状态（Mode 01 PID 01）
+        if let r = try? await ble.command("0101", timeout: 2.5), let st = PidParser.parseReadiness(r) {
+            live.readiness = st
+            let readyN = st.items.filter { $0.ready }.count
+            addLog("就绪状态: \(readyN)/\(st.items.count) 就绪, MIL \(st.milOn ? "亮" : "灭")")
+        }
+
+        // 冻结帧（有存储故障码时）
+        if d.stored.isEmpty {
+            live.freezeFrame = nil
+        } else {
+            await readFreezeFrameLocked()
+        }
+    }
+
+    func readFreezeFrame() async {
+        guard live.connected else { return }
+        pollPause = true
+        defer { pollPause = false }
+        await readFreezeFrameLocked()
+    }
+
+    private func readFreezeFrameLocked() async {
+        guard let r0 = try? await ble.command("020200", timeout: 2.5),
+              let code = PidParser.parseMode2Dtc(r0) else {
+            live.freezeFrame = nil
+            addLog("无冻结帧数据")
+            return
+        }
+        var ff = FreezeFrame()
+        ff.dtc = code
+        if let r = try? await ble.command("020400", timeout: 2.0), let d = PidParser.dataMode2(r, pid: "04"), d.count >= 1 {
+            ff.loadPct = Double(d[0]) * 100 / 255
+        }
+        if let r = try? await ble.command("020500", timeout: 2.0), let d = PidParser.dataMode2(r, pid: "05"), d.count >= 1 {
+            ff.coolantC = Double(d[0]) - 40
+        }
+        if let r = try? await ble.command("020B00", timeout: 2.0), let d = PidParser.dataMode2(r, pid: "0B"), d.count >= 1 {
+            ff.mapKpa = Double(d[0])
+        }
+        if let r = try? await ble.command("020C00", timeout: 2.0), let d = PidParser.dataMode2(r, pid: "0C"), d.count >= 2 {
+            ff.rpm = Double(Int(d[0]) << 8 | Int(d[1])) / 4
+        }
+        if let r = try? await ble.command("020D00", timeout: 2.0), let d = PidParser.dataMode2(r, pid: "0D"), d.count >= 1 {
+            ff.speedKmh = Double(d[0])
+        }
+        if let r = try? await ble.command("021000", timeout: 2.0), let d = PidParser.dataMode2(r, pid: "10"), d.count >= 2 {
+            ff.mafGs = Double(Int(d[0]) << 8 | Int(d[1])) / 100
+        }
+        if let r = try? await ble.command("021100", timeout: 2.0), let d = PidParser.dataMode2(r, pid: "11"), d.count >= 1 {
+            ff.throttlePct = Double(d[0]) * 100 / 255
+        }
+        live.freezeFrame = ff
+        addLog("冻结帧: \(code)")
     }
 
     func clearDtc() async {
@@ -412,6 +625,7 @@ final class ObdStore: ObservableObject {
             let b = PidParser.hexBytes(r)
             if b.contains(0x44) {
                 live.dtc = DtcResult()
+                live.freezeFrame = nil
                 live.dtcReadAt = Date()
                 addLog("清除故障码成功")
             } else {
@@ -434,6 +648,11 @@ final class ObdStore: ObservableObject {
     }
 
     // MARK: - 日志
+
+    /// 有意义节点的触觉反馈（连接成功 / 行程保存 / 测试完成）
+    func notifySuccess() {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
 
     func addLog(_ msg: String) {
         let f = DateFormatter()

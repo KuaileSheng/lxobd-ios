@@ -9,8 +9,8 @@ settings:
     SWIFT_VERSION: "5.0"
     SWIFT_STRICT_CONCURRENCY: minimal
     CODE_SIGN_STYLE: Automatic
-    MARKETING_VERSION: "1.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "1.2.0"
+    CURRENT_PROJECT_VERSION: "2"
 targets:
   LXObd:
     type: application
@@ -22,11 +22,13 @@ targets:
       path: LXObd/Info.plist
       properties:
         CFBundleDisplayName: LX OBD
-        CFBundleShortVersionString: "1.1.0"
-        CFBundleVersion: "1"
+        CFBundleShortVersionString: "1.2.0"
+        CFBundleVersion: "2"
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         NSBluetoothAlwaysUsageDescription: 需要蓝牙连接 OBD 适配器（iCar Pro 2S）读取车辆数据
         NSLocationWhenInUseUsageDescription: 需要定位来记录行程轨迹
         NSLocationAlwaysAndWhenInUseUsageDescription: 需要后台定位，以便锁屏或切到后台时继续记录行程轨迹

@@ -1,13 +1,20 @@
 import SwiftUI
 import MapKit
 
-/// MapKit 地图：可拖动 / 双指缩放；轨迹用自定义 MKOverlayRenderer 按速度逐段着色；起点 / 当前位置标注
+/// MapKit 地图：可拖动 / 双指缩放；轨迹用自定义 MKOverlayRenderer 按速度逐段着色；起点 / 当前位置标注；支持定位跟随
 struct TripMapView: UIViewRepresentable {
     let points: [TripPoint]
     let frac: Double
     let fitToken: Int
     let dark: Bool
     let parked: Bool
+    var mapType: MKMapType = .standard
+    var showsUserLocation: Bool = false
+    var follow: Bool = false
+    var target: CLLocationCoordinate2D? = nil
+    var centerToken: Int = 0
+    var reduceMotion: Bool = false
+    var onUserPan: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -22,24 +29,62 @@ struct TripMapView: UIViewRepresentable {
         mv.overrideUserInterfaceStyle = dark ? .dark : .light
         mv.setRegion(MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 31.2341, longitude: 121.4699),
                                         latitudinalMeters: 2500, longitudinalMeters: 2500), animated: false)
+
+        // 监听用户拖动 / 缩放，用于退出“跟随定位”
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleUserGesture(_:)))
+        pan.cancelsTouchesInView = false
+        pan.delegate = context.coordinator
+        mv.addGestureRecognizer(pan)
+        let pinch = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleUserGesture(_:)))
+        pinch.cancelsTouchesInView = false
+        pinch.delegate = context.coordinator
+        mv.addGestureRecognizer(pinch)
         return mv
     }
 
     func updateUIView(_ mv: MKMapView, context: Context) {
         mv.overrideUserInterfaceStyle = dark ? .dark : .light
-        context.coordinator.update(mapView: mv, points: points, frac: frac, fitToken: fitToken, parked: parked)
+        context.coordinator.onUserPan = onUserPan
+        context.coordinator.update(mapView: mv, points: points, frac: frac, fitToken: fitToken, parked: parked,
+                                   mapType: mapType, showsUserLocation: showsUserLocation,
+                                   follow: follow, target: target, centerToken: centerToken,
+                                   reduceMotion: reduceMotion)
     }
 
-    final class Coordinator: NSObject, MKMapViewDelegate {
+    final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
         private var overlay: TrackOverlay?
         private var startAnn: DotAnnotation?
         private var curAnn: DotAnnotation?
         private var lastFit = -1
         private var didFit = false
-        private var lastCount = -1
-        private var lastFrac = -1.0
+        private var lastCenterToken = 0
+        private var lastMapType: MKMapType = .standard
+        private var lastShowsUser = false
+        private var reduceMotion = false
+        var onUserPan: () -> Void = {}
 
-        func update(mapView: MKMapView, points: [TripPoint], frac: Double, fitToken: Int, parked: Bool) {
+        @objc func handleUserGesture(_ g: UIGestureRecognizer) {
+            if g.state == .began { onUserPan() }
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
+
+        func update(mapView: MKMapView, points: [TripPoint], frac: Double, fitToken: Int, parked: Bool,
+                    mapType: MKMapType, showsUserLocation: Bool, follow: Bool,
+                    target: CLLocationCoordinate2D?, centerToken: Int, reduceMotion: Bool) {
+            self.reduceMotion = reduceMotion
+            if mapView.mapType != mapType {
+                mapView.mapType = mapType
+                lastMapType = mapType
+            }
+            if mapView.showsUserLocation != showsUserLocation {
+                mapView.showsUserLocation = showsUserLocation
+                lastShowsUser = showsUserLocation
+            }
+
             // 轨迹叠加层
             let o: TrackOverlay
             if let existing = overlay {
@@ -49,15 +94,13 @@ struct TripMapView: UIViewRepresentable {
                 overlay = o
                 mapView.addOverlay(o, level: .aboveLabels)
             }
-            if o.points.count != points.count || lastFrac != frac {
+            if o.points.count != points.count || o.frac != frac {
                 o.points = points
                 o.frac = frac
                 if let r = mapView.renderer(for: o) as? TrackOverlayRenderer {
                     r.setNeedsDisplay()
                 }
             }
-            lastFrac = frac
-            lastCount = points.count
 
             // 起点 / 当前位置标注
             let shownCount = points.isEmpty ? 0 : max(2, Int(Double(points.count) * min(1, max(0, frac))))
@@ -111,6 +154,23 @@ struct TripMapView: UIViewRepresentable {
                 didFit = true
                 fit(mapView: mapView, points: points)
             }
+
+            // 定位按钮：居中一次
+            if centerToken != lastCenterToken {
+                lastCenterToken = centerToken
+                if let t = target {
+                    mapView.setRegion(MKCoordinateRegion(center: t, latitudinalMeters: 1500, longitudinalMeters: 1500),
+                                      animated: !reduceMotion)
+                }
+            }
+
+            // 跟随模式：持续把中心移到目标位置
+            if follow, let t = target {
+                let c = mapView.centerCoordinate
+                if abs(c.latitude - t.latitude) > 0.00005 || abs(c.longitude - t.longitude) > 0.00005 {
+                    mapView.setCenter(t, animated: false)
+                }
+            }
         }
 
         private func fit(mapView: MKMapView, points: [TripPoint]) {
@@ -121,9 +181,9 @@ struct TripMapView: UIViewRepresentable {
             }
             if rect.size.width < 200 && rect.size.height < 200 {
                 let c = CLLocationCoordinate2D(latitude: points[0].lat, longitude: points[0].lon)
-                mapView.setRegion(MKCoordinateRegion(center: c, latitudinalMeters: 700, longitudinalMeters: 700), animated: true)
+                mapView.setRegion(MKCoordinateRegion(center: c, latitudinalMeters: 700, longitudinalMeters: 700), animated: !reduceMotion)
             } else {
-                mapView.setVisibleMapRect(rect, edgePadding: UIEdgeInsets(top: 46, left: 40, bottom: 60, right: 40), animated: true)
+                mapView.setVisibleMapRect(rect, edgePadding: UIEdgeInsets(top: 46, left: 40, bottom: 60, right: 40), animated: !reduceMotion)
             }
         }
 

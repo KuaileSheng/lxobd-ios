@@ -3,13 +3,16 @@ import SwiftUI
 struct DataView: View {
     @EnvironmentObject var obd: ObdStore
     @EnvironmentObject var settings: SettingsStore
+    @Environment(\.verticalSizeClass) private var vSize
     @Binding var showSettings: Bool
     @State private var cat = 0
 
     private let cats = ["温度", "进气·动力", "燃油·电气"]
+    private var isLandscape: Bool { vSize == .compact }
 
     private struct Item: Identifiable {
         let id: String
+        let key: String
         let label: String
         let value: String
         let big: Bool
@@ -28,18 +31,13 @@ struct DataView: View {
                 .padding(.top, 4)
 
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                    LazyVGrid(columns: columns, spacing: 8) {
                         ForEach(items) { it in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(it.label).font(.system(size: 12.5)).foregroundColor(.secondary).lineLimit(1)
-                                Text(it.value).font(.system(size: it.big ? 34 : 24, weight: .bold))
-                                    .monospacedDigit()
-                                    .minimumScaleFactor(0.5)
-                                    .lineLimit(1)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(10)
-                            .glassCard(cornerRadius: 22)
+                            TileView(label: it.label,
+                                     value: it.value,
+                                     big: it.big && !isLandscape,
+                                     accent: DS.metricColor(for: it.key),
+                                     spark: obd.trends[it.key] ?? [])
                         }
                     }
                     .padding(.horizontal, 10)
@@ -56,11 +54,16 @@ struct DataView: View {
         }
     }
 
+    private var columns: [GridItem] {
+        let n = isLandscape ? 4 : 2
+        return Array(repeating: GridItem(.flexible(), spacing: 8), count: n)
+    }
+
     private var items: [Item] {
         let l = obd.live
         let s = settings
         func it(_ key: String, _ label: String, big: Bool = false) -> Item {
-            Item(id: key, label: label, value: Metrics.value(for: key, live: l, s: s), big: big)
+            Item(id: key, key: key, label: label, value: Metrics.value(for: key, live: l, s: s), big: big)
         }
         switch cat {
         case 0:

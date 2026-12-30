@@ -76,42 +76,34 @@ extension View {
 
 /// 全屏背景：深色/浅色渐变 + 柔和色块光晕（给玻璃卡片提供透底，形成 Liquid Glass 层次）
 struct AppBackground: View {
-    @EnvironmentObject var settings: SettingsStore
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        let dark = scheme == .dark
         ZStack {
-            if settings.darkMode {
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.03, green: 0.05, blue: 0.08),
-                        Color(red: 0.05, green: 0.10, blue: 0.14),
-                        Color(red: 0.04, green: 0.06, blue: 0.10)
-                    ],
-                    startPoint: .topLeading, endPoint: .bottomTrailing
-                )
-            } else {
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.93, green: 0.96, blue: 0.99),
-                        Color(red: 0.88, green: 0.93, blue: 0.97),
-                        Color(red: 0.92, green: 0.95, blue: 0.98)
-                    ],
-                    startPoint: .topLeading, endPoint: .bottomTrailing
-                )
-            }
+            LinearGradient(
+                colors: dark
+                    ? [Color(red: 0.02, green: 0.04, blue: 0.07),
+                       Color(red: 0.04, green: 0.09, blue: 0.13),
+                       Color(red: 0.03, green: 0.05, blue: 0.09)]
+                    : [Color(red: 0.93, green: 0.96, blue: 0.99),
+                       Color(red: 0.88, green: 0.93, blue: 0.97),
+                       Color(red: 0.92, green: 0.95, blue: 0.98)],
+                startPoint: .topLeading, endPoint: .bottomTrailing
+            )
             GeometryReader { geo in
                 Circle()
-                    .fill(Color(red: 0.24, green: 0.86, blue: 0.52).opacity(settings.darkMode ? 0.22 : 0.26))
+                    .fill(Color(red: 0.24, green: 0.86, blue: 0.52).opacity(dark ? 0.20 : 0.24))
                     .frame(width: 340, height: 340)
                     .blur(radius: 90)
                     .position(x: geo.size.width * 0.12, y: geo.size.height * 0.10)
                 Circle()
-                    .fill(Color(red: 0.20, green: 0.55, blue: 0.98).opacity(settings.darkMode ? 0.22 : 0.20))
+                    .fill(Color(red: 0.20, green: 0.55, blue: 0.98).opacity(dark ? 0.20 : 0.18))
                     .frame(width: 320, height: 320)
                     .blur(radius: 90)
                     .position(x: geo.size.width * 0.96, y: geo.size.height * 0.70)
                 Circle()
-                    .fill(Color(red: 0.55, green: 0.35, blue: 0.95).opacity(settings.darkMode ? 0.14 : 0.12))
+                    .fill(Color(red: 0.55, green: 0.35, blue: 0.95).opacity(dark ? 0.12 : 0.10))
                     .frame(width: 260, height: 260)
                     .blur(radius: 80)
                     .position(x: geo.size.width * 0.86, y: geo.size.height * 0.16)

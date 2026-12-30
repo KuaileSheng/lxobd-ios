@@ -12,16 +12,26 @@ final class BleManager: NSObject, ObservableObject {
         var errorDescription: String? { msg }
     }
 
+    struct DiscoveredDevice: Identifiable, Equatable {
+        let id: UUID
+        let name: String
+        let rssi: Int
+    }
+
     @Published private(set) var state: LinkState = .idle
     @Published private(set) var deviceName = ""
+    @Published private(set) var devices: [DiscoveredDevice] = []
+    @Published private(set) var isScanning = false
+    @Published private(set) var bluetoothState: CBManagerState = .unknown
 
     private let serviceUUID = CBUUID(string: "18F0")
     private let notifyUUID = CBUUID(string: "2AF0")
     private let writeUUID = CBUUID(string: "2AF1")
-    private let nameHints = ["vlink", "v-link", "vgate", "icar", "vlinker", "obd", "elm", "ios-vlink"]
+    private let nameHints = ["vlink", "v-link", "vgate", "icar", "i-car", "vlinker", "obd", "elm", "ios-vlink"]
 
     private var central: CBCentralManager?
     private var peripheral: CBPeripheral?
+    private var peripherals: [UUID: CBPeripheral] = [:]
     private var notifyChar: CBCharacteristic?
     private var writeChar: CBCharacteristic?
     private var scanTimeout: DispatchWorkItem?
@@ -29,21 +39,71 @@ final class BleManager: NSObject, ObservableObject {
     private var rxBuf = ""
     private var pendingCompletion: ((Result<String, Error>) -> Void)?
     private var connectCompletion: ((Result<String, Error>) -> Void)?
+    private var autoConnectOnDiscover = false
     var onUnexpectedDisconnect: (() -> Void)?
 
     // MARK: - 对外接口
 
-    func connect(completion: @escaping (Result<String, Error>) -> Void) {
+    /// 自动扫描并连接第一个匹配的 OBD 适配器（启动自动连接 / 断线重连用）
+    func autoConnect(completion: @escaping (Result<String, Error>) -> Void) {
         disconnect()
         connectCompletion = completion
+        autoConnectOnDiscover = true
         state = .scanning
-        if central == nil {
-            central = CBCentralManager(delegate: self, queue: .main)
-        } else if let c = central, c.state == .poweredOn {
-            startScan()
+        devices = []
+        peripherals = [:]
+        ensureCentral()
+        if let c = central, c.state == .poweredOn {
+            startScanInternal()
         } else if let c = central, c.state == .unauthorized || c.state == .poweredOff || c.state == .unsupported {
             failConnect("蓝牙不可用（请在系统设置中打开蓝牙并允许本 App 使用蓝牙）")
         }
+    }
+
+    /// 扫描设备列表（连接页用，不自动连接）
+    func scan() {
+        disconnect()
+        autoConnectOnDiscover = false
+        devices = []
+        peripherals = [:]
+        state = .scanning
+        ensureCentral()
+        if let c = central, c.state == .poweredOn {
+            startScanInternal()
+        } else if let c = central, c.state == .unauthorized || c.state == .poweredOff || c.state == .unsupported {
+            failConnect("蓝牙不可用（请在系统设置中打开蓝牙并允许本 App 使用蓝牙）")
+        }
+    }
+
+    func stopScan() {
+        scanTimeout?.cancel(); scanTimeout = nil
+        central?.stopScan()
+        isScanning = false
+        if state == .scanning {
+            state = .idle
+            if let cb = connectCompletion {
+                connectCompletion = nil
+                cb(.failure(BleError(msg: "已取消扫描")))
+            }
+        }
+    }
+
+    /// 连接扫描列表中的指定设备
+    func connect(device: DiscoveredDevice, completion: @escaping (Result<String, Error>) -> Void) {
+        scanTimeout?.cancel(); scanTimeout = nil
+        central?.stopScan()
+        isScanning = false
+        guard let p = peripherals[device.id] else {
+            completion(.failure(BleError(msg: "设备已不可用，请重新扫描")))
+            return
+        }
+        connectCompletion = completion
+        autoConnectOnDiscover = false
+        deviceName = device.name
+        peripheral = p
+        p.delegate = self
+        state = .connecting
+        central?.connect(p, options: nil)
     }
 
     func disconnect() {
@@ -54,11 +114,14 @@ final class BleManager: NSObject, ObservableObject {
             c(.failure(BleError(msg: "已断开")))
         }
         connectCompletion = nil
+        autoConnectOnDiscover = false
+        if let c = central { c.stopScan() }
         if let p = peripheral { central?.cancelPeripheralConnection(p) }
         peripheral = nil
         notifyChar = nil
         writeChar = nil
         rxBuf = ""
+        isScanning = false
         state = .idle
     }
 
@@ -77,14 +140,27 @@ final class BleManager: NSObject, ObservableObject {
 
     // MARK: - 内部
 
-    private func startScan() {
-        guard let central = central else { return }
-        state = .scanning
-        central.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+    private func ensureCentral() {
+        if central == nil {
+            central = CBCentralManager(delegate: self, queue: .main)
+        }
+    }
+
+    private func startScanInternal() {
+        guard let central = central, central.state == .poweredOn else { return }
+        isScanning = true
+        central.scanForPeripherals(withServices: nil,
+                                   options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
         scanTimeout?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, self.state == .scanning else { return }
-            self.failConnect("未找到 OBD 适配器（确认 iCar Pro 2S 已插好、手机蓝牙已打开）")
+            if self.autoConnectOnDiscover {
+                self.failConnect("未找到 OBD 适配器（确认 iCar Pro 2S 已插好、车辆通电、手机蓝牙已打开）")
+            } else {
+                central.stopScan()
+                self.isScanning = false
+                self.state = .idle
+            }
         }
         scanTimeout = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: work)
@@ -115,6 +191,8 @@ final class BleManager: NSObject, ObservableObject {
 
     private func failConnect(_ msg: String) {
         scanTimeout?.cancel(); scanTimeout = nil
+        central?.stopScan()
+        isScanning = false
         if let p = peripheral { central?.cancelPeripheralConnection(p) }
         peripheral = nil
         notifyChar = nil
@@ -123,6 +201,7 @@ final class BleManager: NSObject, ObservableObject {
         state = .failed(msg)
         let cb = connectCompletion
         connectCompletion = nil
+        autoConnectOnDiscover = false
         cb?(.failure(BleError(msg: msg)))
     }
 }
@@ -131,11 +210,12 @@ final class BleManager: NSObject, ObservableObject {
 
 extension BleManager: CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        bluetoothState = central.state
         switch central.state {
         case .poweredOn:
-            if state == .scanning { startScan() }
+            if state == .scanning && !isScanning { startScanInternal() }
         case .unauthorized, .poweredOff, .unsupported:
-            if connectCompletion != nil {
+            if state == .scanning || connectCompletion != nil {
                 failConnect("蓝牙不可用（请在系统设置中打开蓝牙并允许本 App 使用蓝牙）")
             }
         default:
@@ -153,13 +233,24 @@ extension BleManager: CBCentralManagerDelegate {
         let svcHit = services.contains(serviceUUID)
         guard nameHit || svcHit else { return }
 
-        central.stopScan()
-        scanTimeout?.cancel(); scanTimeout = nil
-        self.peripheral = peripheral
-        let disp = peripheral.name ?? advName
-        self.deviceName = disp.isEmpty ? "OBD" : disp
-        state = .connecting
-        central.connect(peripheral, options: nil)
+        let disp = (peripheral.name ?? advName).isEmpty ? "OBD" : (peripheral.name ?? advName)
+        let rssi = RSSI.intValue
+        peripherals[peripheral.id] = peripheral
+        if let idx = devices.firstIndex(where: { $0.id == peripheral.id }) {
+            devices[idx] = DiscoveredDevice(id: peripheral.id, name: disp, rssi: rssi)
+        } else {
+            devices.append(DiscoveredDevice(id: peripheral.id, name: disp, rssi: rssi))
+        }
+
+        if autoConnectOnDiscover {
+            scanTimeout?.cancel(); scanTimeout = nil
+            central.stopScan()
+            isScanning = false
+            self.peripheral = peripheral
+            deviceName = disp
+            state = .connecting
+            central.connect(peripheral, options: nil)
+        }
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
@@ -185,6 +276,10 @@ extension BleManager: CBCentralManagerDelegate {
         if wasReady {
             state = .failed("连接已断开")
             onUnexpectedDisconnect?()
+        } else if let cb = connectCompletion {
+            connectCompletion = nil
+            state = .failed("连接已断开")
+            cb(.failure(BleError(msg: "连接已断开")))
         }
     }
 }
@@ -219,10 +314,7 @@ extension BleManager: CBPeripheralDelegate {
         }
         if let n = notifyChar, writeChar != nil, state == .discovering {
             if n.isNotifying {
-                state = .ready
-                let cb = connectCompletion
-                connectCompletion = nil
-                cb?(.success(deviceName))
+                ready()
             } else {
                 peripheral.setNotifyValue(true, for: n)
             }
@@ -232,11 +324,16 @@ extension BleManager: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
         if let e = error { failConnect("开启通知失败：" + e.localizedDescription); return }
         if characteristic.isNotifying, writeChar != nil, state == .discovering {
-            state = .ready
-            let cb = connectCompletion
-            connectCompletion = nil
-            cb?(.success(deviceName))
+            ready()
         }
+    }
+
+    private func ready() {
+        state = .ready
+        let cb = connectCompletion
+        connectCompletion = nil
+        autoConnectOnDiscover = false
+        cb?(.success(deviceName))
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {

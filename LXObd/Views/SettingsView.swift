@@ -13,7 +13,11 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section("外观") {
-                    Toggle("深色模式", isOn: $settings.darkMode)
+                    Picker("外观模式", selection: $settings.appearance) {
+                        Text("深色").tag("dark")
+                        Text("浅色").tag("light")
+                        Text("跟随系统").tag("system")
+                    }
                 }
                 Section("单位") {
                     Picker("压力单位", selection: $settings.pressureUnit) {
@@ -24,6 +28,23 @@ struct SettingsView: View {
                     Picker("车速单位", selection: $settings.speedUnit) {
                         Text("km/h").tag("km/h")
                         Text("mph").tag("mph")
+                    }
+                }
+                Section("行程与自动记录") {
+                    Toggle("自动记录行程（点火开始 / 熄火保存）", isOn: $settings.autoTrip)
+                    Picker("熄火后自动结束", selection: $settings.engineOffEndDelay) {
+                        Text("30 秒").tag(30.0)
+                        Text("1 分钟").tag(60.0)
+                        Text("3 分钟").tag(180.0)
+                        Text("5 分钟").tag(300.0)
+                    }
+                    Toggle("熄火自动断开（5 分钟）", isOn: $settings.engineOffDisconnect)
+                    Toggle("断线自动重连（自动接续当前行程）", isOn: $settings.autoReconnect)
+                    Text("停车（发动机仍运转）不会结束行程；熄火后等待上面设定的时间自动结束保存；BLE 意外断开会自动重连并继续同一行程。")
+                        .font(.footnote)
+                        .foregroundColor(.secondary)
+                    Stepper(value: $settings.fuelPrice, in: 5...12, step: 0.1) {
+                        Text("油价 " + String(format: "%.2f", settings.fuelPrice) + " 元/L")
                     }
                 }
                 Section("报警阈值") {
@@ -50,17 +71,19 @@ struct SettingsView: View {
                     }
                     Toggle("报警蜂鸣", isOn: $settings.beep)
                 }
-                Section("行程与油耗") {
-                    Stepper(value: $settings.fuelPrice, in: 5...12, step: 0.1) {
-                        Text("油价 " + String(format: "%.2f", settings.fuelPrice) + " 元/L")
-                    }
-                    Toggle("自动记录行程（点火开始 / 熄火保存）", isOn: $settings.autoTrip)
-                    Toggle("熄火自动断开（5 分钟）", isOn: $settings.engineOffDisconnect)
-                }
                 Section("连接与轮询") {
                     Toggle("打开 App 自动连接", isOn: $settings.autoConnect)
                     Toggle("连接后自动读故障码", isOn: $settings.autoReadDtc)
                     Toggle("精简轮询（6 项，更省流量）", isOn: $settings.pollLite)
+                    Picker("地图样式", selection: $settings.mapStyle) {
+                        Text("标准").tag("standard")
+                        Text("混合卫星").tag("hybrid")
+                    }
+                }
+                Section("性能测试") {
+                    LabeledContent("0-100 km/h 最佳", value: obd.live.accelBest > 0 ? String(format: "%.2f s", obd.live.accelBest) : "—")
+                    LabeledContent("100-0 刹车最佳", value: obd.live.brakeBestM > 0 ? String(format: "%.1f m", obd.live.brakeBestM) : "—")
+                    Button("清除最佳成绩", role: .destructive) { obd.resetBest() }
                 }
                 Section("定位与轨迹") {
                     HStack {
@@ -78,12 +101,12 @@ struct SettingsView: View {
                         .foregroundColor(.secondary)
                 }
                 Section("关于") {
-                    LabeledContent("版本", value: "1.1.0 (iOS)")
+                    LabeledContent("版本", value: "1.2.0 (iOS)")
                     LabeledContent("包名", value: "com.lx04.obd")
                     LabeledContent("设备", value: obd.live.device)
                     LabeledContent("协议", value: obd.live.protocolName.isEmpty ? "—" : obd.live.protocolName)
                     LabeledContent("已探测 PID", value: "\(obd.live.pidCount)")
-                    Text("BLE 直连 OBD 适配器（iCar Pro 2S），地图使用系统 MapKit；iOS 版不含悬浮窗（系统限制）。")
+                    Text("BLE 直连 OBD 适配器（iCar Pro 2S），地图使用系统 MapKit；支持横屏驾驶舱与 HUD 镜像。")
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }

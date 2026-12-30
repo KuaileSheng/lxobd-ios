@@ -5,9 +5,11 @@ struct FuelView: View {
     @EnvironmentObject var obd: ObdStore
     @EnvironmentObject var trips: TripStore
     @EnvironmentObject var settings: SettingsStore
+    @Environment(\.verticalSizeClass) private var vSize
     @Binding var showSettings: Bool
     @State private var showAdd = false
 
+    private var isLandscape: Bool { vSize == .compact }
     private var calcs: [FuelCalc] { trips.fuelCalcs() }
     private var calcsWithL100: [FuelCalc] { calcs.filter { $0.l100 != nil } }
 
@@ -34,40 +36,41 @@ struct FuelView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 8) {
-                    HStack(spacing: 8) {
-                        bigTile("瞬时油耗 L/100km", Metrics.value(for: "instant", live: obd.live, s: settings))
-                        bigTile("平均油耗 L/100km", Metrics.value(for: "avg", live: obd.live, s: settings))
+            Group {
+                if isLandscape {
+                    HStack(alignment: .top, spacing: 8) {
+                        ScrollView {
+                            VStack(spacing: 8) {
+                                tilesSection
+                                addButton
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.top, 6)
+                            .padding(.bottom, 18)
+                        }
+                        ScrollView {
+                            VStack(spacing: 8) {
+                                chartCard
+                                listSection
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.top, 6)
+                            .padding(.bottom, 18)
+                        }
                     }
-                    HStack(spacing: 8) {
-                        smallTile("燃油余量 %", Metrics.value(for: "fuel", live: obd.live, s: settings))
-                        smallTile("消耗率 L/h", Metrics.value(for: "fuelRate", live: obd.live, s: settings))
-                        smallTile("本次耗油 L", Metrics.value(for: "tripFuelL", live: obd.live, s: settings))
-                        smallTile("本次油费 ¥", Metrics.value(for: "tripCost", live: obd.live, s: settings))
+                } else {
+                    ScrollView {
+                        VStack(spacing: 8) {
+                            tilesSection
+                            addButton
+                            chartCard
+                            listSection
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.top, 6)
+                        .padding(.bottom, 18)
                     }
-                    HStack(spacing: 8) {
-                        smallTile("油价 元/L", String(format: "%.2f", settings.fuelPrice))
-                        smallTile("本月里程 km", String(format: "%.1f", monthKm))
-                        smallTile("本月油费 ¥", String(format: "%.0f", monthCost))
-                        smallTile("本月均油耗", monthAvg > 0 ? String(format: "%.1f", monthAvg) : "—")
-                    }
-                    Button {
-                        showAdd = true
-                    } label: {
-                        Label("记一笔加油", systemImage: "plus")
-                            .font(.system(size: 15, weight: .semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 4)
-                    }
-                    .glassButton(prominent: true)
-                    .tint(.green)
-                    chartCard
-                    listSection
                 }
-                .padding(.horizontal, 10)
-                .padding(.top, 6)
-                .padding(.bottom, 18)
             }
             .navigationTitle("油耗记录")
             .navigationBarTitleDisplayMode(.inline)
@@ -80,20 +83,54 @@ struct FuelView: View {
         }
     }
 
+    private var tilesSection: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                bigTile("瞬时油耗 L/100km", Metrics.value(for: "instant", live: obd.live, s: settings))
+                bigTile("平均油耗 L/100km", Metrics.value(for: "avg", live: obd.live, s: settings))
+            }
+            HStack(spacing: 8) {
+                smallTile("燃油余量 %", Metrics.value(for: "fuel", live: obd.live, s: settings))
+                smallTile("消耗率 L/h", Metrics.value(for: "fuelRate", live: obd.live, s: settings))
+                smallTile("本次耗油 L", Metrics.value(for: "tripFuelL", live: obd.live, s: settings))
+                smallTile("本次油费 ¥", Metrics.value(for: "tripCost", live: obd.live, s: settings))
+            }
+            HStack(spacing: 8) {
+                smallTile("油价 元/L", String(format: "%.2f", settings.fuelPrice))
+                smallTile("本月里程 km", String(format: "%.1f", monthKm))
+                smallTile("本月油费 ¥", String(format: "%.0f", monthCost))
+                smallTile("本月均油耗", monthAvg > 0 ? String(format: "%.1f", monthAvg) : "—")
+            }
+        }
+    }
+
+    private var addButton: some View {
+        Button {
+            showAdd = true
+        } label: {
+            Label("记一笔加油", systemImage: "plus")
+                .font(.system(size: 15, weight: .semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
+        }
+        .glassButton(prominent: true)
+        .tint(DS.accent)
+    }
+
     private func bigTile(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label).font(.caption).foregroundColor(.secondary).lineLimit(1).minimumScaleFactor(0.7)
-            Text(value).font(.system(size: 34, weight: .bold)).monospacedDigit().minimumScaleFactor(0.5).lineLimit(1)
+            Text(value).font(DS.num(34)).monospacedDigit().minimumScaleFactor(0.5).lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
-        .glassCard(cornerRadius: 22)
+        .glassCard(cornerRadius: DS.Radius.tile)
     }
 
     private func smallTile(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(label).font(.system(size: 11.5)).foregroundColor(.secondary).lineLimit(1).minimumScaleFactor(0.7)
-            Text(value).font(.system(size: 22, weight: .bold)).monospacedDigit().minimumScaleFactor(0.5).lineLimit(1)
+            Text(value).font(DS.num(22)).monospacedDigit().minimumScaleFactor(0.5).lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 9)
@@ -118,7 +155,7 @@ struct FuelView: View {
                         x: .value("日期", Metrics.mmdd(r.rec.date)),
                         y: .value("L/100km", r.l100 ?? 0)
                     )
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(DS.accent)
                     .cornerRadius(4)
                     .annotation(position: .top) {
                         Text(String(format: "%.1f", r.l100 ?? 0))
@@ -126,12 +163,12 @@ struct FuelView: View {
                     }
                 }
                 .chartYScale(domain: 0...10)
-                .frame(height: 170)
+                .frame(height: isLandscape ? 130 : 170)
             }
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .glassCard(cornerRadius: 22)
+        .glassCard(cornerRadius: DS.Radius.tile)
     }
 
     private var listSection: some View {
@@ -158,7 +195,7 @@ struct FuelView: View {
                             HStack(spacing: 2) {
                                 Text(String(format: "%.1f", l))
                                     .font(.system(size: 19, weight: .bold))
-                                    .foregroundColor(.green)
+                                    .foregroundColor(DS.accent)
                                 Text("L/100km")
                                     .font(.system(size: 11))
                                     .foregroundColor(.secondary)

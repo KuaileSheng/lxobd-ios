@@ -47,6 +47,44 @@ enum PidParser {
         return bytesAfter(b, [0x41, pidByte])
     }
 
+    /// 解析 02XX 00 冻结帧响应，返回 42 XX 00 之后的数据字节
+    static func dataMode2(_ resp: String, pid: String) -> [UInt8]? {
+        guard let pidByte = UInt8(pid, radix: 16) else { return nil }
+        let b = hexBytes(resp)
+        return bytesAfter(b, [0x42, pidByte, 0x00])
+    }
+
+    /// 冻结帧触发故障码（02 02 00）
+    static func parseMode2Dtc(_ resp: String) -> String? {
+        guard let rest = dataMode2(resp, pid: "02"), rest.count >= 2 else { return nil }
+        if rest[0] == 0 && rest[1] == 0 { return nil }
+        return dtcCode(rest[0], rest[1])
+    }
+
+    /// 解析 01 01 就绪状态（MIL + DTC 数 + 连续/非连续监测就绪位）
+    static func parseReadiness(_ resp: String) -> ReadinessStatus? {
+        let b = hexBytes(resp)
+        guard let rest = bytesAfter(b, [0x41, 0x01]), rest.count >= 4 else { return nil }
+        let a = rest[0], bb = rest[1], cc = rest[2], dd = rest[3]
+        var st = ReadinessStatus()
+        st.milOn = (a & 0x80) != 0
+        st.dtcCount = Int(a & 0x7F)
+        var items: [ReadinessItem] = []
+        // 连续监测：bit0-2 支持，bit4-6 未完成
+        if (bb & 0x01) != 0 { items.append(ReadinessItem(id: "misfire", name: "失火监测", ready: (bb & 0x10) == 0)) }
+        if (bb & 0x02) != 0 { items.append(ReadinessItem(id: "fuel", name: "燃油系统", ready: (bb & 0x20) == 0)) }
+        if (bb & 0x04) != 0 { items.append(ReadinessItem(id: "comp", name: "综合部件", ready: (bb & 0x40) == 0)) }
+        let names = ["催化器", "加热催化器", "蒸发系统", "二次空气", "空调制冷剂", "氧传感器", "氧传感器加热", "EGR/VVT"]
+        for i in 0..<8 {
+            let bit = UInt8(1 << i)
+            if (cc & bit) != 0 {
+                items.append(ReadinessItem(id: "nc\(i)", name: names[i], ready: (dd & bit) == 0))
+            }
+        }
+        st.items = items
+        return st
+    }
+
     static func isSupported(_ bitmap: [UInt8], base: Int, pid: Int) -> Bool {
         let offset = pid - base
         guard offset >= 0, offset < 32, bitmap.count >= 4 else { return false }

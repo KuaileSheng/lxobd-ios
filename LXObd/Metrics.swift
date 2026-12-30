@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 /// 表盘描述（给 SwiftUI 指针表用）
 struct DialSpec {
@@ -10,6 +11,7 @@ struct DialSpec {
     var value: Double?
     var redZones: [(Double, Double)]
     var tickLabel: (Double) -> String
+    var color: Color = DS.accent
 }
 
 struct WidgetInfo: Identifiable {
@@ -53,7 +55,9 @@ enum WidgetCatalog {
         WidgetInfo(id: "tile:fuelRate", name: "燃油消耗率数字格", isDial: false, defSpan: 1),
         WidgetInfo(id: "tile:stft", name: "短期修正数字格", isDial: false, defSpan: 1),
         WidgetInfo(id: "tile:ltft", name: "长期修正数字格", isDial: false, defSpan: 1),
-        WidgetInfo(id: "tile:timing", name: "点火提前角数字格", isDial: false, defSpan: 1)
+        WidgetInfo(id: "tile:timing", name: "点火提前角数字格", isDial: false, defSpan: 1),
+        WidgetInfo(id: "tile:best", name: "0-100 最佳数字格", isDial: false, defSpan: 1),
+        WidgetInfo(id: "tile:brakeBest", name: "刹车距离最佳数字格", isDial: false, defSpan: 1)
     ]
 
     static func info(_ id: String) -> WidgetInfo? { all.first { $0.id == id } }
@@ -72,6 +76,39 @@ enum WidgetCatalog {
         ("数据面板", [HomeWidget(id: "tile:speed", span: 2), HomeWidget(id: "tile:rpm", span: 2),
                   HomeWidget(id: "tile:coolant", span: 1), HomeWidget(id: "tile:voltage", span: 1),
                   HomeWidget(id: "tile:fuel", span: 1), HomeWidget(id: "tile:instant", span: 1)])
+    ]
+
+    /// 默认 3 个仪表盘分页
+    static let defaultPages: [DashboardPage] = [
+        DashboardPage(id: "dash", name: "仪表", items: [
+            HomeWidget(id: "dial:speed", span: 2),
+            HomeWidget(id: "dial:rpm", span: 2),
+            HomeWidget(id: "tile:coolant", span: 1),
+            HomeWidget(id: "tile:voltage", span: 1),
+            HomeWidget(id: "tile:fuel", span: 1),
+            HomeWidget(id: "tile:instant", span: 1)
+        ]),
+        DashboardPage(id: "perf", name: "性能", items: [
+            HomeWidget(id: "dial:rpm", span: 2),
+            HomeWidget(id: "tile:boost", span: 1),
+            HomeWidget(id: "tile:afr", span: 1),
+            HomeWidget(id: "tile:throttle", span: 1),
+            HomeWidget(id: "tile:load", span: 1),
+            HomeWidget(id: "tile:g", span: 1),
+            HomeWidget(id: "tile:best", span: 1),
+            HomeWidget(id: "tile:brakeBest", span: 1),
+            HomeWidget(id: "tile:coolant", span: 1)
+        ]),
+        DashboardPage(id: "data", name: "数据", items: [
+            HomeWidget(id: "tile:speed", span: 2),
+            HomeWidget(id: "tile:rpm", span: 2),
+            HomeWidget(id: "tile:coolant", span: 1),
+            HomeWidget(id: "tile:voltage", span: 1),
+            HomeWidget(id: "tile:fuel", span: 1),
+            HomeWidget(id: "tile:instant", span: 1),
+            HomeWidget(id: "tile:avg", span: 1),
+            HomeWidget(id: "tile:trip", span: 1)
+        ])
     ]
 }
 
@@ -182,6 +219,7 @@ enum Metrics {
         case "g": return String(format: "%+.2f", live.gValue)
         case "best": return live.accelBest > 0 ? String(format: "%.1f", live.accelBest) : "—"
         case "last": return live.accelTime > 0 ? String(format: "%.1f", live.accelTime) : "—"
+        case "brakeBest": return live.brakeBestM > 0 ? String(format: "%.1f", live.brakeBestM) : "—"
         case "tripDur": return shortDur(live.tripSeconds)
         case "tripAvgL100": return live.avgL100 > 0 ? String(format: "%.1f", live.avgL100) : "—"
         case "tripAvgSpeed": return (live.tripKm > 0.05 && live.tripSeconds > 5) ? String(Int((live.tripKm / (live.tripSeconds / 3600)).rounded())) : "—"
@@ -221,12 +259,15 @@ enum Metrics {
         case "stft": return "短期修正 %"
         case "ltft": return "长期修正 %"
         case "timing": return "点火提前角 °"
+        case "best": return "0-100 最佳 s"
+        case "brakeBest": return "刹车最佳 m"
         default: return key
         }
     }
 
     static func dial(for key: String, live: LiveData, s: SettingsStore) -> DialSpec {
         let mph = s.speedUnit == "mph"
+        let color = DS.metricColor(for: key)
         switch key {
         case "speed":
             let maxV = mph ? 125.0 : 200.0
@@ -234,47 +275,47 @@ enum Metrics {
             return DialSpec(label: "车速 " + s.speedUnit, min: 0, max: maxV, major: 10, decimals: 0,
                             value: live.speedKmh < 0 ? nil : (mph ? live.speedKmh * 0.621371 : live.speedKmh),
                             redZones: lim > 0 ? [(lim, maxV)] : [],
-                            tickLabel: { String(Int($0.rounded())) })
+                            tickLabel: { String(Int($0.rounded())) }, color: color)
         case "rpm":
             let rh = s.rpmHigh > 0 ? Double(s.rpmHigh) : 7000
             return DialSpec(label: "转速 rpm", min: 0, max: 8000, major: 8, decimals: 0,
                             value: live.rpm < 0 ? nil : live.rpm,
                             redZones: [(rh, 8000)],
-                            tickLabel: { String(Int(($0 / 1000).rounded())) })
+                            tickLabel: { String(Int(($0 / 1000).rounded())) }, color: color)
         case "coolant":
             return DialSpec(label: "水温 °C", min: 40, max: 130, major: 9, decimals: 0,
                             value: live.coolantC == -127 ? nil : live.coolantC,
                             redZones: [(s.coolantHigh, 130)],
-                            tickLabel: { String(Int($0.rounded())) })
+                            tickLabel: { String(Int($0.rounded())) }, color: color)
         case "voltage":
             return DialSpec(label: "电压 V", min: 10, max: 16, major: 6, decimals: 1,
                             value: live.voltageV > 0 ? live.voltageV : nil,
                             redZones: [(10, s.voltLow), (s.voltHigh, 16)],
-                            tickLabel: { String(Int($0.rounded())) })
+                            tickLabel: { String(Int($0.rounded())) }, color: color)
         case "fuel":
             return DialSpec(label: "燃油 %", min: 0, max: 100, major: 4, decimals: 0,
                             value: live.fuelPct < 0 ? nil : live.fuelPct,
                             redZones: [(0, 15)],
-                            tickLabel: { String(Int($0.rounded())) })
+                            tickLabel: { String(Int($0.rounded())) }, color: color)
         case "instant":
             return DialSpec(label: "瞬时油耗 L/100km", min: 0, max: 30, major: 6, decimals: 1,
                             value: live.connected ? max(0, live.instantL100 > 0 ? live.instantL100 : 0) : nil,
                             redZones: [],
-                            tickLabel: { String(Int($0.rounded())) })
+                            tickLabel: { String(Int($0.rounded())) }, color: color)
         case "throttle":
             return DialSpec(label: "节气门 %", min: 0, max: 100, major: 4, decimals: 0,
                             value: live.throttlePct < 0 ? nil : live.throttlePct, redZones: [],
-                            tickLabel: { String(Int($0.rounded())) })
+                            tickLabel: { String(Int($0.rounded())) }, color: color)
         case "load":
             return DialSpec(label: "负荷 %", min: 0, max: 100, major: 4, decimals: 0,
                             value: live.loadPct < 0 ? nil : live.loadPct, redZones: [],
-                            tickLabel: { String(Int($0.rounded())) })
+                            tickLabel: { String(Int($0.rounded())) }, color: color)
         case "iat":
             return DialSpec(label: "进气温度 °C", min: 0, max: 80, major: 4, decimals: 0,
                             value: live.intakeC == -127 ? nil : live.intakeC, redZones: [],
-                            tickLabel: { String(Int($0.rounded())) })
+                            tickLabel: { String(Int($0.rounded())) }, color: color)
         default:
-            return DialSpec(label: "", min: 0, max: 1, major: 1, decimals: 0, value: nil, redZones: [], tickLabel: { _ in "" })
+            return DialSpec(label: "", min: 0, max: 1, major: 1, decimals: 0, value: nil, redZones: [], tickLabel: { _ in "" }, color: color)
         }
     }
 }

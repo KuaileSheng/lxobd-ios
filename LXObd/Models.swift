@@ -19,9 +19,11 @@ struct Trip: Codable, Identifiable {
     var harshBrake: Int
     var score: Int
     var points: [TripPoint]
+    var end: Date? = nil
 
     var avgL100: Double { km > 0.05 ? fuelL / km * 100 : 0 }
     var avgSpeed: Double { dur > 0 ? km / (dur / 3600) : 0 }
+    var endDate: Date { end ?? start.addingTimeInterval(dur) }
 }
 
 struct FuelRecord: Codable, Identifiable {
@@ -48,6 +50,44 @@ struct DtcResult: Codable, Equatable {
 struct HomeWidget: Codable, Identifiable, Equatable {
     var id: String
     var span: Int
+}
+
+/// 仪表盘分页（每页一套组件）
+struct DashboardPage: Codable, Identifiable, Equatable {
+    var id: String
+    var name: String
+    var items: [HomeWidget]
+}
+
+/// 自动行程状态机
+enum TripPhase: String, Equatable {
+    case idle          // 待命：等待点火
+    case recording     // 记录中
+    case engineOffPending  // 已熄火：等待结束确认
+}
+
+struct ReadinessItem: Identifiable {
+    let id: String
+    let name: String
+    let ready: Bool
+}
+
+struct ReadinessStatus {
+    var milOn: Bool = false
+    var dtcCount: Int = 0
+    var items: [ReadinessItem] = []
+    var date: Date = Date()
+}
+
+struct FreezeFrame {
+    var dtc: String = ""
+    var loadPct: Double? = nil
+    var coolantC: Double? = nil
+    var mapKpa: Double? = nil
+    var rpm: Double? = nil
+    var speedKmh: Double? = nil
+    var mafGs: Double? = nil
+    var throttlePct: Double? = nil
 }
 
 struct LiveData {
@@ -92,17 +132,29 @@ struct LiveData {
     var tripMaxSpeed = 0.0
     var tripActive = false
     var tripStart = Date()
+    var tripPhase: TripPhase = .idle
+    var engineOffElapsed = 0.0
     var gValue = 0.0
     var harshAccel = 0
     var harshBrake = 0
+    // 0-100 加速测试
     var accelArmed = false
     var accelRunning = false
     var accelTime = -1.0
     var accelBest = 0.0
+    var accelElapsed = 0.0
+    // 100-0 刹车距离测试
+    var brakeArmed = false
+    var brakePhase = 0        // 0 未开始 / 1 等待加速到 100 / 2 已超过 100 就绪 / 3 制动测量中
+    var brakeDistM = 0.0
+    var brakeTime = -1.0
+    var brakeBestM = 0.0
     // 诊断
     var dtc: DtcResult? = nil
     var dtcReadAt: Date? = nil
     var vin = ""
+    var readiness: ReadinessStatus? = nil
+    var freezeFrame: FreezeFrame? = nil
     // 报警
     var alarmMask = 0
     var alarmText = ""

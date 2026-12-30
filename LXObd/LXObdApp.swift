@@ -24,7 +24,7 @@ struct LXObdApp: App {
                 .environmentObject(trips)
                 .environmentObject(location)
                 .environmentObject(obd)
-                .preferredColorScheme(settings.darkMode ? .dark : .light)
+                .preferredColorScheme(settings.colorScheme)
         }
     }
 }

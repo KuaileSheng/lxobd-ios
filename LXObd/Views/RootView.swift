@@ -11,8 +11,8 @@ struct RootView: View {
         ZStack {
             AppBackground()
             TabView(selection: $tab) {
-                HomeView(showSettings: $showSettings)
-                    .tabItem { Label("主页", systemImage: "gauge") }
+                DashboardView(showSettings: $showSettings)
+                    .tabItem { Label("仪表", systemImage: "gauge") }
                     .tag(0)
                 TripView(showSettings: $showSettings)
                     .tabItem { Label("行程", systemImage: "map") }
@@ -27,13 +27,14 @@ struct RootView: View {
                     .tabItem { Label("诊断", systemImage: "stethoscope") }
                     .tag(4)
             }
-            .tint(.green)
+            .tint(DS.accent)
         }
         .sheet(isPresented: $showSettings) {
             SettingsView()
         }
         .task {
             location.requestPermission()
+            obd.resumeAfterLaunch()
             if settings.autoConnect {
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 obd.connect()
