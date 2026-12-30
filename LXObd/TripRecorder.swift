@@ -80,6 +80,20 @@ extension ObdStore {
                 location.start()
             }
         }
+        syncWidgetState(now: now)
+        if #available(iOS 16.2, *) {
+            updateLiveActivity(force: false)
+        }
+    }
+
+    @available(iOS 16.2, *)
+    func updateLiveActivity(force: Bool = false) {
+        let remaining = live.tripPhase == .engineOffPending
+            ? max(0, Int(settings.engineOffEndDelay - live.engineOffElapsed)) : 0
+        TripLiveActivityManager.shared.update(km: live.tripKm, seconds: live.tripSeconds,
+                                             avgL100: live.avgL100, voltage: live.voltageV,
+                                             phase: live.tripPhase, engineOffRemaining: remaining,
+                                             force: force)
     }
 
     // MARK: - 行程控制
@@ -102,6 +116,10 @@ extension ObdStore {
         location.resetTrack()
         location.start()
         addLog("行程自动开始")
+        if #available(iOS 16.2, *) {
+            TripLiveActivityManager.shared.startIfNeeded()
+            updateLiveActivity(force: true)
+        }
         persistSnapshotIfNeeded(now: Date(), force: true)
     }
 
@@ -135,6 +153,10 @@ extension ObdStore {
         location.stop()
         trips.clearActive()
         lastSnapshotAt = Date.distantPast
+        if #available(iOS 16.2, *) {
+            TripLiveActivityManager.shared.end()
+        }
+        syncWidgetState(now: Date(), force: true, reload: true)
     }
 
     func tripScoreNow() -> Int {
@@ -213,6 +235,9 @@ extension ObdStore {
         location.points = s.points
         autoStartArmed = false
         addLog(String(format: "恢复上次未结束的行程（%.1f km）", s.km))
+        if #available(iOS 16.2, *) {
+            TripLiveActivityManager.shared.restoreIfNeeded()
+        }
     }
 
     /// RootView 申请完定位权限后调用

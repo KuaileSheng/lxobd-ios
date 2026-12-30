@@ -105,6 +105,7 @@ struct FuelView: View {
     private func delete(_ rec: FuelRecord) {
         trips.deleteFuel(id: rec.id)
         trips.syncFuelPrice(settings: settings)
+        obd.syncWidgetState(now: Date(), force: true, reload: true)
         toast.show("已删除加油记录")
     }
 
@@ -286,6 +287,7 @@ struct FuelView: View {
 struct FuelEditorSheet: View {
     @EnvironmentObject var trips: TripStore
     @EnvironmentObject var settings: SettingsStore
+    @EnvironmentObject var obd: ObdStore
     @EnvironmentObject var toast: ToastCenter
     @Environment(\.dismiss) private var dismiss
     let mode: FuelEditorMode
@@ -380,6 +382,7 @@ struct FuelEditorSheet: View {
                             if case .edit(let r) = mode {
                                 trips.deleteFuel(id: r.id)
                                 trips.syncFuelPrice(settings: settings)
+                                obd.syncWidgetState(now: Date(), force: true, reload: true)
                                 toast.show("已删除加油记录")
                                 dismiss()
                             }
@@ -422,6 +425,7 @@ struct FuelEditorSheet: View {
         case .add:
             if trips.addFuel(odo: o, cost: c, price: pRound, date: date) {
                 trips.syncFuelPrice(settings: settings)
+                obd.syncWidgetState(now: Date(), force: true, reload: true)
                 toast.show("已添加加油记录")
                 dismiss()
             } else {
@@ -431,6 +435,7 @@ struct FuelEditorSheet: View {
             let rec = FuelRecord(id: old.id, date: date, odo: o, liters: liters, price: pRound)
             if trips.updateFuel(rec) {
                 trips.syncFuelPrice(settings: settings)
+                obd.syncWidgetState(now: Date(), force: true, reload: true)
                 toast.show("已更新加油记录")
                 dismiss()
             } else {

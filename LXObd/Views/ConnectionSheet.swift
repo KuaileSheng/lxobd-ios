@@ -4,6 +4,7 @@ import SwiftUI
 struct ConnectionSheet: View {
     @EnvironmentObject var obd: ObdStore
     @Environment(\.dismiss) private var dismiss
+    @State private var showWizard = false
 
     var body: some View {
         NavigationStack {
@@ -19,6 +20,11 @@ struct ConnectionSheet: View {
                         Text("蓝牙状态：" + btText)
                             .font(.footnote)
                             .foregroundColor(.orange)
+                    }
+                    Button {
+                        showWizard = true
+                    } label: {
+                        Label("打开连接向导", systemImage: "questionmark.circle")
                     }
                 }
 
@@ -98,6 +104,7 @@ struct ConnectionSheet: View {
             .onChange(of: obd.live.connected) { connected in
                 if connected { dismiss() }
             }
+            .sheet(isPresented: $showWizard) { ConnectionWizardView() }
         }
     }
 

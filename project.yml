@@ -18,6 +18,14 @@ targets:
     deploymentTarget: "16.0"
     sources:
       - path: LXObd
+    dependencies:
+      - target: LXObdWidget
+        embed: true
+    entitlements:
+      path: LXObd/LXObd.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.lx04.obd
     info:
       path: LXObd/Info.plist
       properties:
@@ -29,6 +37,11 @@ targets:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        NSSupportsLiveActivities: true
+        CFBundleURLTypes:
+          - CFBundleURLName: com.lx04.obd
+            CFBundleURLSchemes:
+              - lxobd
         NSBluetoothAlwaysUsageDescription: 需要蓝牙连接 OBD 适配器（iCar Pro 2S）读取车辆数据
         NSLocationWhenInUseUsageDescription: 需要定位来记录行程轨迹
         NSLocationAlwaysAndWhenInUseUsageDescription: 需要后台定位，以便锁屏或切到后台时继续记录行程轨迹
@@ -41,6 +54,33 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.lx04.obd
         TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  LXObdWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.1"
+    sources:
+      - path: LXObdWidget
+      - path: LXObd/Shared
+    entitlements:
+      path: LXObdWidget/LXObdWidget.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.lx04.obd
+    info:
+      path: LXObdWidget/Info.plist
+      properties:
+        CFBundleDisplayName: LX OBD Widget
+        CFBundleShortVersionString: "1.3.0"
+        CFBundleVersion: "3"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lx04.obd.widget
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: NO
+        SKIP_INSTALL: YES
 schemes:
   LXObd:
     build:

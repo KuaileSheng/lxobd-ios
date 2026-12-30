@@ -10,6 +10,22 @@ final class ObdStore: ObservableObject {
     @Published private(set) var logs: [String] = []
     @Published var trends: [String: [Double]] = [:]
     @Published private(set) var reconnecting = false
+    // 数据记录（Data Logging）
+    @Published var dataLogActive = false
+    @Published var dataLogFileName = ""
+    var dataLogURL: URL?
+    var dataLogStartAt = Date()
+    var dataLogLastAppend = Date.distantPast
+    var dataLogRows = 0
+    var dataLogHandle: FileHandle?
+    // 电压历史
+    @Published var voltageHistory: [VoltageSample] = []
+    var voltageLastSaved = Date.distantPast
+    // 自定义 PID
+    @Published var customValues: [String: Double] = [:]
+    @Published var customErrors: [String: String] = [:]
+    var customFailCounts: [String: Int] = [:]
+    var lastWidgetSync = Date.distantPast
 
     let ble = BleManager()
     let settings: SettingsStore
@@ -60,6 +76,7 @@ final class ObdStore: ObservableObject {
             self?.objectWillChange.send()
         }
         restoreActiveTrip()
+        loadVoltageHistory()
     }
 
     // MARK: - 连接
@@ -339,6 +356,15 @@ final class ObdStore: ObservableObject {
                     PidParser.apply(pid: pid, data: d, to: &live)
                 }
             }
+            if !Task.isCancelled && wantConnected && !pollPause && !live.accelArmed && !live.brakeArmed {
+                for cp in settings.customPids where cp.enabled {
+                    while pollPause && wantConnected {
+                        try? await Task.sleep(nanoseconds: 60_000_000)
+                    }
+                    if Task.isCancelled || !wantConnected { break }
+                    await readCustomPid(cp)
+                }
+            }
             if !wantConnected { break }
             live.cycleMs = Int(Date().timeIntervalSince(t0) * 1000)
             tickDerived()
@@ -399,6 +425,8 @@ final class ObdStore: ObservableObject {
         recordTrends()
         checkAlerts(now)
         checkEngineOffDisconnect(now)
+        tickDataLog(now: now)
+        recordVoltageIfNeeded(now: now)
     }
 
     private func tickAccel(now: Date) {

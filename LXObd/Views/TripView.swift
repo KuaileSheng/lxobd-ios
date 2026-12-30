@@ -7,6 +7,7 @@ struct TripView: View {
     @EnvironmentObject var trips: TripStore
     @EnvironmentObject var location: LocationManager
     @EnvironmentObject var settings: SettingsStore
+    @EnvironmentObject var toast: ToastCenter
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.verticalSizeClass) private var vSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -20,6 +21,9 @@ struct TripView: View {
     @State private var following = false
     @State private var centerToken = 0
     @State private var showPerf = false
+    @State private var detailTarget: TripIdBox?
+    @State private var pendingDeleteTrip: Trip?
+    @State private var showDeleteTripConfirm = false
     private let timer = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect()
 
     private var isLandscape: Bool { vSize == .compact }
@@ -87,6 +91,14 @@ struct TripView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(isLandscape || mapExpanded ? Visibility.hidden : Visibility.visible, for: .navigationBar)
             .sheet(isPresented: $showPerf) { PerformanceView() }
+            .sheet(item: $detailTarget) { box in TripDetailView(tripId: box.id) }
+            .confirmationDialog("删除这段行程？", isPresented: $showDeleteTripConfirm,
+                                titleVisibility: .visible, presenting: pendingDeleteTrip) { t in
+                Button("删除", role: .destructive) { deleteTrip(t) }
+                Button("取消", role: .cancel) { }
+            } message: { _ in
+                Text("删除后不可恢复。")
+            }
             .onReceive(timer) { _ in
                 guard replayPlaying else { return }
                 replayFrac = min(1, replayFrac + 0.012)
@@ -430,9 +442,17 @@ struct TripView: View {
                 tripRow(id: t.id,
                         title: tripTitle(t),
                         sub: "\(Metrics.dayLabel(t.start)) · \(Metrics.shortDur(t.dur)) · 均速 \(Int(t.avgSpeed.rounded())) km/h · \(String(format: "%.1f", t.avgL100)) L/100km · 评分 \(t.score)",
-                        km: String(format: "%.1f", t.km))
+                        km: String(format: "%.1f", t.km),
+                        onDetail: { detailTarget = TripIdBox(id: t.id) },
+                        onDelete: { pendingDeleteTrip = t; showDeleteTripConfirm = true })
             }
         }
+    }
+
+    private func deleteTrip(_ t: Trip) {
+        if selectedTripId == t.id { selectedTripId = nil }
+        trips.deleteTrip(id: t.id)
+        toast.show("已删除行程")
     }
 
     private func tripTitle(_ t: Trip) -> String {
@@ -440,32 +460,79 @@ struct TripView: View {
         return Metrics.dayLabel(t.start)
     }
 
-    private func tripRow(id: UUID?, title: String, sub: String, km: String) -> some View {
+    private func tripRow(id: UUID?, title: String, sub: String, km: String,
+                         onDetail: (() -> Void)? = nil, onDelete: (() -> Void)? = nil) -> some View {
         let selected = (selectedTripId == id)
-        return Button {
-            selectedTripId = id
-        } label: {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack {
-                        Text(title).font(.system(size: 13.5)).foregroundColor(.primary).lineLimit(1)
-                        Spacer()
-                        Text(km + " km").font(.system(size: 15, weight: .bold)).foregroundColor(.primary)
+        return HStack(spacing: 2) {
+            Button {
+                selectedTripId = id
+            } label: {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(title).font(.system(size: 13.5)).foregroundColor(.primary).lineLimit(1)
+                            Spacer()
+                            Text(km + " km").font(.system(size: 15, weight: .bold)).foregroundColor(.primary)
+                        }
+                        Text(sub).font(.system(size: 11.5)).foregroundColor(.secondary).lineLimit(1)
                     }
-                    Text(sub).font(.system(size: 11.5)).foregroundColor(.secondary).lineLimit(1)
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(selected ? Color.black : Color.secondary)
+                        .frame(width: 26, height: 26)
+                        .background(selected ? DS.accent : Color(.tertiarySystemFill), in: Circle())
                 }
-                Image(systemName: "play.fill")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundColor(selected ? Color.black : Color.secondary)
-                    .frame(width: 26, height: 26)
-                    .background(selected ? DS.accent : Color(.tertiarySystemFill), in: Circle())
+                .padding(.leading, 10)
+                .padding(.vertical, 7)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .glassCard(cornerRadius: 22, tint: selected ? DS.accent.opacity(0.35) : nil)
+            .buttonStyle(.plain)
+            if let onDetail = onDetail, let onDelete = onDelete {
+                Menu {
+                    Button {
+                        onDetail()
+                    } label: {
+                        Label("详情 / 重命名", systemImage: "info.circle")
+                    }
+                    Button(role: .destructive) {
+                        onDelete()
+                    } label: {
+                        Label("删除", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("更多操作：\(title)")
+            } else {
+                Spacer().frame(width: 8)
+            }
         }
-        .buttonStyle(.plain)
+        .glassCard(cornerRadius: 22, tint: selected ? DS.accent.opacity(0.35) : nil)
+        .contextMenu {
+            if let onDetail = onDetail {
+                Button {
+                    onDetail()
+                } label: {
+                    Label("详情 / 重命名", systemImage: "info.circle")
+                }
+            }
+            if let onDelete = onDelete {
+                Button(role: .destructive) {
+                    onDelete()
+                } label: {
+                    Label("删除", systemImage: "trash")
+                }
+            }
+        }
     }
+}
+
+struct TripIdBox: Identifiable {
+    let id: UUID
 }
 
 /// 导出 GPX / CSV（Equatable，避免回放时频繁写文件）

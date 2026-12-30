@@ -60,6 +60,11 @@ struct RootView: View {
             }
             lastTripCount = c
         }
+        .onOpenURL { url in
+            if url.scheme?.lowercased() == "lxobd" {
+                tab = 1
+            }
+        }
     }
 
     private var isNightDim: Bool {

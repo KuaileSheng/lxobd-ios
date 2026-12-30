@@ -23,6 +23,13 @@ struct PerformanceView: View {
             ScrollView {
                 VStack(spacing: 10) {
                     speedHeader
+                    if obd.dataLogActive {
+                        Text("数据记录进行中：停止数据记录后才能开始性能测试")
+                            .font(.footnote)
+                            .foregroundColor(.orange)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 4)
+                    }
                     if vSize == .compact {
                         HStack(alignment: .top, spacing: 10) {
                             accelCard
@@ -129,7 +136,7 @@ struct PerformanceView: View {
             }
             .glassButton(prominent: !obd.live.accelArmed)
             .tint(obd.live.accelArmed ? Color.red : DS.accent)
-            .disabled(!obd.live.connected || (!obd.live.accelArmed && obd.live.speedKmh > 1))
+            .disabled(!obd.live.connected || obd.dataLogActive || (!obd.live.accelArmed && obd.live.speedKmh > 1))
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -165,7 +172,7 @@ struct PerformanceView: View {
             }
             .glassButton(prominent: !obd.live.brakeArmed)
             .tint(obd.live.brakeArmed ? Color.red : DS.accent)
-            .disabled(!obd.live.connected)
+            .disabled(!obd.live.connected || obd.dataLogActive)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
