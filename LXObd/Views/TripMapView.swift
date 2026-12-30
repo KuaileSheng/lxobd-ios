@@ -179,7 +179,8 @@ final class TrackOverlayRenderer: MKOverlayRenderer {
             point(for: MKMapPoint(CLLocationCoordinate2D(latitude: p.lat, longitude: p.lon)))
         }
         let margin = 12.0 / zoomScale
-        let clipRect = mapRect.insetBy(dx: -margin, dy: -margin)
+        let clipRect = CGRect(x: mapRect.origin.x, y: mapRect.origin.y, width: mapRect.size.width, height: mapRect.size.height)
+            .insetBy(dx: -margin, dy: -margin)
 
         context.saveGState()
         context.setLineCap(.round)

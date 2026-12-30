@@ -192,10 +192,12 @@ struct TripView: View {
     }
 
     private var extraLine: some View {
-        Text("油费 ¥" + String(format: "%.1f", statFuelL * settings.fuelPrice)
-             + " · 急加 \(statHarshA) · 急刹 \(statHarshB)"
-             + " · 0-100 最佳 " + (obd.live.accelBest > 0 ? String(format: "%.1fs", obd.live.accelBest) : "—")
-             + " · 上次 " + (obd.live.accelTime > 0 ? String(format: "%.1fs", obd.live.accelTime) : "—"))
+        let fuelText = "油费 ¥" + String(format: "%.1f", statFuelL * settings.fuelPrice)
+        let harshText = "急加 \(statHarshA) · 急刹 \(statHarshB)"
+        let bestText = obd.live.accelBest > 0 ? String(format: "%.1fs", obd.live.accelBest) : "—"
+        let lastText = obd.live.accelTime > 0 ? String(format: "%.1fs", obd.live.accelTime) : "—"
+        let line = fuelText + " · " + harshText + " · 0-100 最佳 " + bestText + " · 上次 " + lastText
+        return Text(line)
             .font(.system(size: 11.5))
             .foregroundColor(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
