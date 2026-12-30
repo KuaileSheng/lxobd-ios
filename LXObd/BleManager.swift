@@ -235,11 +235,11 @@ extension BleManager: CBCentralManagerDelegate {
 
         let disp = (peripheral.name ?? advName).isEmpty ? "OBD" : (peripheral.name ?? advName)
         let rssi = RSSI.intValue
-        peripherals[peripheral.id] = peripheral
-        if let idx = devices.firstIndex(where: { $0.id == peripheral.id }) {
-            devices[idx] = DiscoveredDevice(id: peripheral.id, name: disp, rssi: rssi)
+        peripherals[peripheral.identifier] = peripheral
+        if let idx = devices.firstIndex(where: { $0.id == peripheral.identifier }) {
+            devices[idx] = DiscoveredDevice(id: peripheral.identifier, name: disp, rssi: rssi)
         } else {
-            devices.append(DiscoveredDevice(id: peripheral.id, name: disp, rssi: rssi))
+            devices.append(DiscoveredDevice(id: peripheral.identifier, name: disp, rssi: rssi))
         }
 
         if autoConnectOnDiscover {
