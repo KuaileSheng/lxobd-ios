@@ -1,0 +1,50 @@
+name: LXObd
+options:
+  bundleIdPrefix: com.lx04
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "1.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  LXObd:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: LXObd
+    info:
+      path: LXObd/Info.plist
+      properties:
+        CFBundleDisplayName: LX OBD
+        CFBundleShortVersionString: "1.1.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        NSBluetoothAlwaysUsageDescription: 需要蓝牙连接 OBD 适配器（iCar Pro 2S）读取车辆数据
+        NSLocationWhenInUseUsageDescription: 需要定位来记录行程轨迹
+        NSLocationAlwaysAndWhenInUseUsageDescription: 需要后台定位，以便锁屏或切到后台时继续记录行程轨迹
+        UIBackgroundModes:
+          - bluetooth-central
+          - location
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lx04.obd
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: NO
+schemes:
+  LXObd:
+    build:
+      targets:
+        LXObd: all
+    run:
+      config: Debug
+    archive:
+      config: Release
