@@ -7,7 +7,8 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    # arm64 macOS runners queue for a long time right now; Intel runners start quickly
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
