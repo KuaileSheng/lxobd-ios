@@ -1,9 +1,24 @@
-# LX OBD · iOS 版（v1.2）
+# LX OBD · iOS 版（v1.3）
 
 把 LX04 原型的设计做成 **iPhone 原生 SwiftUI App**（自签 / 侧载用，不上架）。
 BLE 直连 **Vgate iCar Pro 2S** 读 OBD 数据，iPhone 自带 GPS 记录真实行程轨迹，**MapKit** 显示地图。
 
 > 本目录独立，不改动 `obdapp`（LX04 / Android 原型）。
+
+## v1.3 更新（原 v1.3 + v1.4 合并为一个版本）
+
+| 模块 | 说明 |
+|---|---|
+| 加油记录 | 支持**编辑 / 删除**（行尾 `•••` 菜单 + 长按菜单 + 删除二次确认）；编辑含日期、里程、金额、油价；里程区间校验；图表/本月统计/`lastOdo` 即时重算 |
+| 油价 | **默认跟随最后一次加油记录油价**，可在设置中关闭跟随并手动修改，或一键恢复跟随 |
+| 性能测试 | **刹车测试起始速度可自定义**（预设 60/80/100/120 + 20–200 步进 5）；标题/状态/按钮动态变为“X-0”；最佳成绩按速度分别保存；首次安全确认；中途加速判无效 |
+| 驾驶安全 | 车速 > 5 km/h 锁定自定义/设置/清除故障码并提示；驾驶舱与 HUD 保持屏幕常亮；横屏驾驶舱可退出、可关闭自动进入/隐藏标签栏 |
+| 自动行程健壮性 | 熄火等待期间 BLE 断开保留熄火时刻；自动重连最多 4 次、总窗口 ≤ 90 秒，失败自动保存当前行程不再无限重连；**点火/熄火判定电压可调**（默认 13.3V / 13.0V） |
+| 行程管理 | 保存后自动反向地理编码命名（起点 → 终点）；**行程详情页**（速度曲线、改名、删除、GPX/CSV 导出）；行程列表支持详情/删除菜单 |
+| 数据增强 | **数据记录**（每 1 秒写 CSV，最长 30 分钟 / 5 万行，文件分享/删除，与性能测试互斥）；**电压历史与充电健康**（曲线 + 健康提示）；**自定义 PID**（Mode 01/22、字节/有符号/公式 a·raw+b、测试读取、自动停用、数据页展示） |
+| 系统集成 | **Live Activity / 灵动岛 / 锁屏**（行程记录状态、里程、时长、均油耗、电压；点击打开行程页）；**WidgetKit 小组件**（主屏 small/medium、锁屏圆形/矩形、StandBy、**CarPlay 左侧 systemSmall**）；**App Intents / Siri 快捷指令**（查询行程状态、打开 App 读故障码）；`lxobd://trip` URL Scheme |
+| 外观与引导 | 夜间调光（关/开/自动 19:00–6:00）；首次启动引导（解释蓝牙/定位用途后再请求权限）；App 图标；空状态组件、全局 Toast、设置二级页（报警阈值 / 性能记录）；VoiceOver 标签合并、44pt 命中区、关闭动效跟随 Reduce Motion |
+| 限制 | CarPlay 仅展示型 `systemSmall` 小组件（本 App 无 CarPlay 集成，点击不打开 App）；Widget 依赖 App Group（自签若不支持则小组件无数据，Live Activity 不受影响）；LX04 是否显示 iOS 26 CarPlay 组件需实测 |
 
 ## v1.2 更新（参考主流 iPhone OBD / 速度计 App 重构）
 
@@ -42,6 +57,12 @@ obdios/
 ├─ .github/workflows/ios.yml    # GitHub Actions：macOS 云构建 → 未签名 IPA
 ├─ docs/P3-design.md            # P3 设计稿（自定义 PID / 主题皮肤 / iCloud / 小组件等）
 ├─ docs/v1.3-design.md          # v1.3 设计稿（合并原 v1.3 + v1.4：数据/安全/HIG/Live Activity/Widget/CarPlay/Siri 等）
+├─ LXObdWidget/                 # WidgetKit 扩展：主屏/锁屏/StandBy/CarPlay 小组件 + Live Activity
+├─ LXObd/Shared/                # App 与 Widget 共享：WidgetState、TripActivityAttributes
+├─ LXObd/DataLogger.swift       # 数据记录 CSV + 电压历史
+├─ LXObd/CustomPid.swift        # 自定义 PID 读取/解析
+├─ LXObd/TripLiveActivityManager.swift / WidgetSync.swift / TripGeocoder.swift / AppIntents.swift
+├─ LXObd/Assets.xcassets        # App 图标
 ├─ LXObd/
 │  ├─ LXObdApp.swift            # App 入口 / 环境对象注入
 │  ├─ Models.swift              # Trip / TripPoint / FuelRecord / LiveData / DashboardPage / TripPhase 等
