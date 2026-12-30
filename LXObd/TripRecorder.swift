@@ -5,12 +5,12 @@ import Foundation
 extension ObdStore {
     /// 发动机运行 / 车辆移动判定
     var engineRunning: Bool {
-        live.rpm >= 500 || live.speedKmh >= 3 || live.voltageV >= 13.3
+        live.rpm >= 500 || live.speedKmh >= 3 || live.voltageV >= settings.engineOnVoltage
     }
 
-    /// 熄火判定：点火关闭（电压 < 13V）、转速 0、车速 0
+    /// 熄火判定：点火关闭（电压低于阈值）、转速 0、车速 0
     var engineOffCondition: Bool {
-        live.connected && live.voltageV > 0 && live.voltageV < 13.0
+        live.connected && live.voltageV > 0 && live.voltageV < settings.engineOffVoltage
             && live.rpm >= 0 && live.rpm <= 0
             && live.speedKmh >= 0 && live.speedKmh <= 0
     }
@@ -127,6 +127,7 @@ extension ObdStore {
                          score: tripScoreNow(), points: pts, end: Date())
             trips.add(t)
             notifySuccess()
+            geocodeTrip(t)
             addLog(String(format: "行程已保存（%@）: %.1f km / %.1f L/100km / 评分 %d", reason, live.tripKm, t.avgL100, t.score))
         } else {
             addLog("行程过短，未保存（\(reason)）")

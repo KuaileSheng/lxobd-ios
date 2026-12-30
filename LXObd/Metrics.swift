@@ -219,7 +219,9 @@ enum Metrics {
         case "g": return String(format: "%+.2f", live.gValue)
         case "best": return live.accelBest > 0 ? String(format: "%.1f", live.accelBest) : "—"
         case "last": return live.accelTime > 0 ? String(format: "%.1f", live.accelTime) : "—"
-        case "brakeBest": return live.brakeBestM > 0 ? String(format: "%.1f", live.brakeBestM) : "—"
+        case "brakeBest":
+            let b = s.brakeBestBySpeed[String(s.brakeStartSpeed)] ?? 0
+            return b > 0 ? String(format: "%.1f", b) : "—"
         case "tripDur": return shortDur(live.tripSeconds)
         case "tripAvgL100": return live.avgL100 > 0 ? String(format: "%.1f", live.avgL100) : "—"
         case "tripAvgSpeed": return (live.tripKm > 0.05 && live.tripSeconds > 5) ? String(Int((live.tripKm / (live.tripSeconds / 3600)).rounded())) : "—"
@@ -260,7 +262,7 @@ enum Metrics {
         case "ltft": return "长期修正 %"
         case "timing": return "点火提前角 °"
         case "best": return "0-100 最佳 s"
-        case "brakeBest": return "刹车最佳 m"
+        case "brakeBest": return "\(s.brakeStartSpeed)-0 最佳 m"
         default: return key
         }
     }

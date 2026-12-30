@@ -41,6 +41,7 @@ obdios/
 ├─ project.yml                  # XcodeGen 工程描述（自动生成 .xcodeproj / Info.plist；支持横屏）
 ├─ .github/workflows/ios.yml    # GitHub Actions：macOS 云构建 → 未签名 IPA
 ├─ docs/P3-design.md            # P3 设计稿（自定义 PID / 主题皮肤 / iCloud / 小组件等）
+├─ docs/v1.3-design.md          # v1.3 设计稿（合并原 v1.3 + v1.4：数据/安全/HIG/Live Activity/Widget/CarPlay/Siri 等）
 ├─ LXObd/
 │  ├─ LXObdApp.swift            # App 入口 / 环境对象注入
 │  ├─ Models.swift              # Trip / TripPoint / FuelRecord / LiveData / DashboardPage / TripPhase 等

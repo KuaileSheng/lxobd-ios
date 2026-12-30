@@ -30,6 +30,7 @@ struct TileView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
         .glassCard(cornerRadius: DS.Radius.tile)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -141,6 +142,9 @@ struct DialGaugeView: View {
                 .offset(y: size * 0.14)
             }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spec.label)
+        .accessibilityValue(valueText)
     }
 
     private var valueText: String {

@@ -18,7 +18,13 @@ final class ObdStore: ObservableObject {
 
     var pollTask: Task<Void, Never>?
     var reconnectTask: Task<Void, Never>?
+    var reconnectAttempts = 0
+    var reconnectWindowStart: Date?
+    let maxReconnectAttempts = 4
+    let reconnectWindowSeconds: Double = 90
     var wantConnected = false
+    /// 行驶中安全锁定（车速 > 5 km/h）
+    var drivingLocked: Bool { live.speedKmh > 5 }
     var supportedPids: [String] = []
     var pollPause = false
     var lastDerivedAt = Date()
@@ -45,7 +51,7 @@ final class ObdStore: ObservableObject {
         self.trips = trips
         self.location = location
         live.accelBest = settings.accelBest
-        live.brakeBestM = settings.brakeBestM
+        live.brakeBestM = settings.brakeBestBySpeed[String(settings.brakeStartSpeed)] ?? 0
         ble.onUnexpectedDisconnect = { [weak self] in
             Task { @MainActor in self?.handleUnexpectedDisconnect() }
         }
@@ -63,6 +69,8 @@ final class ObdStore: ObservableObject {
         guard !live.connecting, !live.connected else { return }
         wantConnected = true
         reconnecting = false
+        reconnectAttempts = 0
+        reconnectWindowStart = nil
         live.connecting = true
         live.status = "扫描 BLE 设备…"
         live.device = "OBD"
@@ -95,6 +103,8 @@ final class ObdStore: ObservableObject {
         guard !live.connected, !live.connecting else { return }
         wantConnected = true
         reconnecting = false
+        reconnectAttempts = 0
+        reconnectWindowStart = nil
         live.connecting = true
         live.status = "连接 \(device.name)…"
         live.device = device.name
@@ -110,8 +120,11 @@ final class ObdStore: ObservableObject {
             live.connecting = false
             live.connected = false
             if reconnecting && wantConnected {
+                live.connecting = true
                 live.status = "连接断开，正在重连…"
-                scheduleReconnect(after: 4)
+                let delays: [Double] = [3, 5, 8, 10]
+                let idx = max(0, min(reconnectAttempts - 1, delays.count - 1))
+                scheduleReconnect(after: delays[idx])
             } else {
                 wantConnected = false
                 live.status = "连接失败：" + err.localizedDescription
@@ -127,17 +140,50 @@ final class ObdStore: ObservableObject {
         }
     }
 
+    private func beginReconnect() {
+        reconnecting = true
+        reconnectAttempts = 0
+        reconnectWindowStart = Date()
+        live.connecting = true
+        live.status = "连接断开，正在重连…"
+        scheduleReconnect(after: 2)
+    }
+
     private func scheduleReconnect(after seconds: Double) {
         reconnectTask?.cancel()
         reconnectTask = Task { [weak self] in
             guard let self = self else { return }
             try? await Task.sleep(nanoseconds: UInt64(max(0.5, seconds) * 1_000_000_000))
             if Task.isCancelled { return }
-            guard self.wantConnected, !self.live.connected else { return }
-            self.live.status = "正在重连…"
+            guard self.wantConnected, !self.live.connected, self.reconnecting else { return }
+            if self.reconnectAttempts >= self.maxReconnectAttempts {
+                self.reconnectExhausted()
+                return
+            }
+            if let start = self.reconnectWindowStart, Date().timeIntervalSince(start) > self.reconnectWindowSeconds {
+                self.reconnectExhausted()
+                return
+            }
+            self.reconnectAttempts += 1
+            self.live.status = "正在重连（\(self.reconnectAttempts)/\(self.maxReconnectAttempts)）…"
             self.ble.autoConnect { [weak self] result in
                 Task { @MainActor in self?.handleConnectResult(result) }
             }
+        }
+    }
+
+    private func reconnectExhausted() {
+        reconnecting = false
+        reconnectTask?.cancel(); reconnectTask = nil
+        live.connecting = false
+        live.connected = false
+        live.status = "连接已断开"
+        wantConnected = false
+        addLog("重连失败，已放弃")
+        if live.tripActive || live.tripPhase != .idle {
+            finishTrip(reason: "连接中断")
+        } else {
+            location.stop()
         }
     }
 
@@ -147,6 +193,8 @@ final class ObdStore: ObservableObject {
         wantConnected = false
         reconnecting = false
         reconnectTask?.cancel(); reconnectTask = nil
+        reconnectAttempts = 0
+        reconnectWindowStart = nil
         if live.tripActive || live.tripPhase != .idle { finishTrip(reason: "手动断开") }
         disconnectInternal(status: "未连接")
     }
@@ -155,6 +203,8 @@ final class ObdStore: ObservableObject {
         wantConnected = false
         reconnecting = false
         reconnectTask?.cancel(); reconnectTask = nil
+        reconnectAttempts = 0
+        reconnectWindowStart = nil
         pollTask?.cancel()
         pollTask = nil
         ble.disconnect()
@@ -180,17 +230,16 @@ final class ObdStore: ObservableObject {
         live.alarmMask = 0
         live.alarmText = ""
         alarmSince = Array(repeating: nil, count: 6)
-        engineOffSince = nil
         engineOffDisconnectSince = nil
+        if live.tripPhase != .engineOffPending {
+            engineOffSince = nil
+        }
         lastSpeedForG = nil
         gSmooth = 0
         harshState = 0
         addLog("BLE 连接意外断开")
         if settings.autoReconnect && wantConnected {
-            reconnecting = true
-            live.connecting = true
-            live.status = "连接断开，正在重连…"
-            scheduleReconnect(after: 2)
+            beginReconnect()
         } else {
             wantConnected = false
             live.status = "连接已断开"
@@ -224,9 +273,14 @@ final class ObdStore: ObservableObject {
             addLog("ELM 初始化失败: " + error.localizedDescription)
             ble.disconnect()
             if settings.autoReconnect && wantConnected {
-                reconnecting = true
+                if !reconnecting {
+                    reconnecting = true
+                    reconnectAttempts = 0
+                    reconnectWindowStart = Date()
+                }
+                live.connecting = true
                 live.status = "初始化失败，正在重连…"
-                scheduleReconnect(after: 5)
+                scheduleReconnect(after: 4)
             } else {
                 wantConnected = false
             }
@@ -259,6 +313,8 @@ final class ObdStore: ObservableObject {
         live.connecting = false
         live.status = "已连接"
         reconnecting = false
+        reconnectAttempts = 0
+        reconnectWindowStart = nil
         notifySuccess()
         lastDerivedAt = Date()
         lastSpeedForG = nil
@@ -379,23 +435,29 @@ final class ObdStore: ObservableObject {
     private func tickBrake(now: Date, dt: Double) {
         guard live.brakeArmed, live.speedKmh >= 0 else { return }
         let v = live.speedKmh
+        let target = max(20, min(200, live.brakeTestSpeed > 0 ? live.brakeTestSpeed : Double(settings.brakeStartSpeed)))
         switch live.brakePhase {
         case 1:
-            if v >= 100 {
+            if v >= target {
                 live.brakePhase = 2
-                addLog("刹车测试就绪：已达 100 km/h，请全力制动")
+                addLog("刹车测试就绪：已达 \(Int(target)) km/h，请全力制动")
             }
         case 2:
-            if v < 98 {
+            if v < target - 2 {
                 live.brakePhase = 3
                 brakeStartAt = now
                 live.brakeDistM = 0
                 live.brakeTime = 0
                 brakeTimeoutAt = now.addingTimeInterval(30)
-            } else if v < 90 {
-                live.brakePhase = 1
             }
         case 3:
+            let accelG = (v - brakePrevSpeed) / 3.6 / max(0.05, dt) / 9.81
+            if accelG > 0.2 {
+                addLog("刹车测试无效（中途加速）")
+                stopBrake(keepResult: false)
+                brakePrevSpeed = v
+                return
+            }
             let avg = max(0, (brakePrevSpeed + v) / 2)
             live.brakeDistM += avg / 3.6 * dt
             live.brakeTime = now.timeIntervalSince(brakeStartAt)
@@ -403,10 +465,16 @@ final class ObdStore: ObservableObject {
                 let dist = live.brakeDistM
                 let secs = live.brakeTime
                 if dist > 3 {
-                    if live.brakeBestM <= 0 || dist < live.brakeBestM {
-                        live.brakeBestM = dist
-                        settings.brakeBestM = dist
-                        addLog(String(format: "刹车距离最佳 %.1f m（%.2fs）", dist, secs))
+                    let key = String(Int(target))
+                    let old = settings.brakeBestBySpeed[key] ?? 0
+                    if old <= 0 || dist < old {
+                        var dict = settings.brakeBestBySpeed
+                        dict[key] = dist
+                        settings.brakeBestBySpeed = dict
+                        addLog(String(format: "%d-0 刹车距离最佳 %.1f m（%.2fs）", Int(target), dist, secs))
+                    }
+                    if Int(target) == settings.brakeStartSpeed {
+                        live.brakeBestM = settings.brakeBestBySpeed[key] ?? dist
                     }
                 }
                 notifySuccess()
@@ -442,12 +510,15 @@ final class ObdStore: ObservableObject {
             stopBrake(keepResult: false)
             return
         }
+        let target = Double(max(20, min(200, settings.brakeStartSpeed)))
+        live.brakeTestSpeed = target
         live.brakeArmed = true
         live.brakePhase = 1
         live.brakeDistM = 0
         live.brakeTime = -1
+        live.brakeBestM = settings.brakeBestBySpeed[String(Int(target))] ?? 0
         brakePrevSpeed = max(0, live.speedKmh)
-        addLog("刹车距离测试：请加速到 100 km/h 以上")
+        addLog("刹车距离测试（\(Int(target))-0）：请加速到 \(Int(target)) km/h 以上")
     }
 
     private func stopBrake(keepResult: Bool) {
@@ -467,7 +538,7 @@ final class ObdStore: ObservableObject {
         live.brakeTime = -1
         live.brakeDistM = 0
         settings.accelBest = 0
-        settings.brakeBestM = 0
+        settings.brakeBestBySpeed = [:]
         addLog("已清除最佳成绩")
     }
 

@@ -1,8 +1,10 @@
 import SwiftUI
+import UIKit
 
 struct DashboardView: View {
     @EnvironmentObject var obd: ObdStore
     @EnvironmentObject var settings: SettingsStore
+    @EnvironmentObject var toast: ToastCenter
     @Binding var showSettings: Bool
     @Environment(\.verticalSizeClass) private var vSize
 
@@ -13,33 +15,49 @@ struct DashboardView: View {
     @State private var showConnection = false
     @State private var showPerf = false
     @State private var showHUD = false
+    @State private var cockpitDismissed = false
 
     private var isLandscape: Bool { vSize == .compact }
+    private var isCockpit: Bool { isLandscape && settings.cockpitAuto && !cockpitDismissed }
 
     var body: some View {
         NavigationStack {
             Group {
-                if isLandscape {
+                if isCockpit {
                     cockpit
                 } else {
                     portrait
                 }
             }
-            .navigationTitle(isLandscape ? "" : "LX OBD")
+            .navigationTitle(isCockpit ? "" : "LX OBD")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if !isLandscape {
+                if !isCockpit {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button(editMode ? "完成" : "自定义") { editMode.toggle() }
+                        Button(editMode ? "完成" : "自定义") {
+                            if obd.drivingLocked {
+                                toast.show("行驶中为安全起见已锁定，请停车后操作")
+                            } else {
+                                editMode.toggle()
+                            }
+                        }
+                        .opacity(obd.drivingLocked ? 0.45 : 1)
                     }
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         Button { showPerf = true } label: { Image(systemName: "stopwatch") }
                         Button { showHUD = true } label: { Image(systemName: "iphone.landscape") }
-                        Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                        Button {
+                            if obd.drivingLocked {
+                                toast.show("行驶中为安全起见已锁定，请停车后操作")
+                            } else {
+                                showSettings = true
+                            }
+                        } label: { Image(systemName: "gearshape") }
+                        .opacity(obd.drivingLocked ? 0.45 : 1)
                     }
                 }
             }
-            .toolbar(isLandscape ? Visibility.hidden : Visibility.visible, for: .tabBar)
+            .toolbar(isCockpit && settings.cockpitHideTabBar ? Visibility.hidden : Visibility.visible, for: .tabBar)
             .sheet(isPresented: $showPicker) { WidgetPicker(pageIndex: pageIndex) }
             .sheet(isPresented: $showConnection) { ConnectionSheet() }
             .sheet(isPresented: $showPerf) { PerformanceView() }
@@ -47,6 +65,17 @@ struct DashboardView: View {
             .fullScreenCover(isPresented: $showHUD) { HUDView() }
             .onChange(of: settings.dashboardPages.count) { newCount in
                 if pageIndex >= newCount { pageIndex = max(0, newCount - 1) }
+            }
+            .onChange(of: isLandscape) { landscape in
+                if !landscape { cockpitDismissed = false }
+            }
+            .onChange(of: obd.drivingLocked) { locked in
+                if locked { editMode = false }
+            }
+            .onAppear { UIApplication.shared.isIdleTimerDisabled = isCockpit }
+            .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+            .onChange(of: isCockpit) { on in
+                UIApplication.shared.isIdleTimerDisabled = on
             }
         }
     }
@@ -193,9 +222,11 @@ struct DashboardView: View {
                     Text(settings.dashboardPages[i].name)
                         .font(.system(size: 12, weight: pageIndex == i ? .bold : .medium))
                         .foregroundColor(pageIndex == i ? .primary : .secondary)
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, 12)
                         .padding(.vertical, 4)
                         .glassCapsule()
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -226,7 +257,14 @@ struct DashboardView: View {
                 Spacer()
                 GlassIconButton(systemName: "stopwatch", label: "性能测试") { showPerf = true }
                 GlassIconButton(systemName: "iphone.landscape", label: "HUD 模式") { showHUD = true }
-                GlassIconButton(systemName: "gearshape", label: "设置") { showSettings = true }
+                GlassIconButton(systemName: "rectangle.portrait", label: "退出驾驶舱") { cockpitDismissed = true }
+                GlassIconButton(systemName: "gearshape", label: "设置") {
+                    if obd.drivingLocked {
+                        toast.show("行驶中为安全起见已锁定，请停车后操作")
+                    } else {
+                        showSettings = true
+                    }
+                }
             }
             .padding(.horizontal, 12)
             .padding(.top, 4)
@@ -396,19 +434,25 @@ struct DashboardPageView: View {
                     } label: {
                         Image(systemName: "arrow.up.left.and.arrow.down.right")
                             .font(.system(size: 11, weight: .bold))
-                            .padding(6)
+                            .padding(8)
                             .glassCircle()
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("调整大小")
                     Button {
                         onRemove(w)
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 11, weight: .bold))
-                            .padding(6)
+                            .padding(8)
                             .glassCircle()
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("移除组件")
                 }
                 .padding(6)
             }

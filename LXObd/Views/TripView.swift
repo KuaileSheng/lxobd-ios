@@ -86,13 +86,6 @@ struct TripView: View {
             .navigationTitle("行程")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(isLandscape || mapExpanded ? Visibility.hidden : Visibility.visible, for: .navigationBar)
-            .toolbar {
-                if !isLandscape && !mapExpanded {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button { showSettings = true } label: { Image(systemName: "gearshape") }
-                    }
-                }
-            }
             .sheet(isPresented: $showPerf) { PerformanceView() }
             .onReceive(timer) { _ in
                 guard replayPlaying else { return }
@@ -290,7 +283,7 @@ struct TripView: View {
 
     private var badgeText: String {
         if let t = selectedTrip {
-            return "回放 · \(Metrics.dayLabel(t.start)) · \(String(format: "%.1f", t.km)) km"
+            return "回放 · \(tripTitle(t)) · \(String(format: "%.1f", t.km)) km"
         }
         switch obd.live.tripPhase {
         case .recording:
@@ -368,7 +361,8 @@ struct TripView: View {
         let fuelText = "油费 ¥" + String(format: "%.1f", statFuelL * settings.fuelPrice)
         let harshText = "急加 \(statHarshA) · 急刹 \(statHarshB)"
         let bestText = obd.live.accelBest > 0 ? String(format: "%.1fs", obd.live.accelBest) : "—"
-        let brakeText = obd.live.brakeBestM > 0 ? String(format: "%.1fm", obd.live.brakeBestM) : "—"
+        let bBest = settings.brakeBestBySpeed[String(settings.brakeStartSpeed)] ?? 0
+        let brakeText = bBest > 0 ? String(format: "%.1fm", bBest) : "—"
         let line = fuelText + " · " + harshText + " · 0-100 " + bestText + " · 刹车 " + brakeText
         return Text(line)
             .font(.system(size: 11.5))
@@ -434,11 +428,16 @@ struct TripView: View {
 
             ForEach(trips.trips) { t in
                 tripRow(id: t.id,
-                        title: Metrics.dayLabel(t.start),
-                        sub: "\(Metrics.shortDur(t.dur)) · 均速 \(Int(t.avgSpeed.rounded())) km/h · \(String(format: "%.1f", t.avgL100)) L/100km · 评分 \(t.score)",
+                        title: tripTitle(t),
+                        sub: "\(Metrics.dayLabel(t.start)) · \(Metrics.shortDur(t.dur)) · 均速 \(Int(t.avgSpeed.rounded())) km/h · \(String(format: "%.1f", t.avgL100)) L/100km · 评分 \(t.score)",
                         km: String(format: "%.1f", t.km))
             }
         }
+    }
+
+    private func tripTitle(_ t: Trip) -> String {
+        if let n = t.name, !n.isEmpty { return n }
+        return Metrics.dayLabel(t.start)
     }
 
     private func tripRow(id: UUID?, title: String, sub: String, km: String) -> some View {

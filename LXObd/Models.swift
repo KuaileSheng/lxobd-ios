@@ -20,6 +20,9 @@ struct Trip: Codable, Identifiable {
     var score: Int
     var points: [TripPoint]
     var end: Date? = nil
+    var name: String? = nil
+    var startPlace: String? = nil
+    var endPlace: String? = nil
 
     var avgL100: Double { km > 0.05 ? fuelL / km * 100 : 0 }
     var avgSpeed: Double { dur > 0 ? km / (dur / 3600) : 0 }
@@ -90,6 +93,33 @@ struct FreezeFrame {
     var throttlePct: Double? = nil
 }
 
+/// 电压采样（电压/充电健康）
+struct VoltageSample: Codable, Identifiable {
+    var id = UUID()
+    var date: Date
+    var voltage: Double
+    var engineOn: Bool
+}
+
+/// 自定义 PID（精简版）
+struct CustomPid: Codable, Identifiable, Equatable {
+    var id: String = UUID().uuidString
+    var name: String
+    var shortName: String
+    var mode: String        // "01" 或 "22"
+    var pid: String
+    var byteIndex: Int = 0
+    var byteCount: Int = 1  // 1 / 2 / 4
+    var signed: Bool = false
+    var scale: Double = 1
+    var offset: Double = 0
+    var unit: String = ""
+    var minValue: Double = 0
+    var maxValue: Double = 100
+    var redZoneHigh: Double? = nil
+    var enabled: Bool = true
+}
+
 struct LiveData {
     // 连接
     var connected = false
@@ -145,10 +175,11 @@ struct LiveData {
     var accelElapsed = 0.0
     // 100-0 刹车距离测试
     var brakeArmed = false
-    var brakePhase = 0        // 0 未开始 / 1 等待加速到 100 / 2 已超过 100 就绪 / 3 制动测量中
+    var brakePhase = 0        // 0 未开始 / 1 等待加速到目标速度 / 2 已超过目标就绪 / 3 制动测量中
     var brakeDistM = 0.0
     var brakeTime = -1.0
     var brakeBestM = 0.0
+    var brakeTestSpeed = 100.0
     // 诊断
     var dtc: DtcResult? = nil
     var dtcReadAt: Date? = nil

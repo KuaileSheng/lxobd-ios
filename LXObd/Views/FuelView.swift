@@ -1,13 +1,28 @@
 import SwiftUI
 import Charts
 
+enum FuelEditorMode: Identifiable {
+    case add
+    case edit(FuelRecord)
+
+    var id: String {
+        switch self {
+        case .add: return "add"
+        case .edit(let r): return r.id.uuidString
+        }
+    }
+}
+
 struct FuelView: View {
     @EnvironmentObject var obd: ObdStore
     @EnvironmentObject var trips: TripStore
     @EnvironmentObject var settings: SettingsStore
+    @EnvironmentObject var toast: ToastCenter
     @Environment(\.verticalSizeClass) private var vSize
     @Binding var showSettings: Bool
-    @State private var showAdd = false
+    @State private var editorMode: FuelEditorMode?
+    @State private var pendingDelete: FuelRecord?
+    @State private var showDeleteConfirm = false
 
     private var isLandscape: Bool { vSize == .compact }
     private var calcs: [FuelCalc] { trips.fuelCalcs() }
@@ -74,13 +89,23 @@ struct FuelView: View {
             }
             .navigationTitle("油耗记录")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showSettings = true } label: { Image(systemName: "gearshape") }
-                }
+            .sheet(item: $editorMode) { mode in
+                FuelEditorSheet(mode: mode)
             }
-            .sheet(isPresented: $showAdd) { AddFuelSheet() }
+            .confirmationDialog("删除这条加油记录？", isPresented: $showDeleteConfirm,
+                                titleVisibility: .visible, presenting: pendingDelete) { rec in
+                Button("删除", role: .destructive) { delete(rec) }
+                Button("取消", role: .cancel) { }
+            } message: { _ in
+                Text("删除后，相邻两次加油区间的实测油耗会重新计算。")
+            }
         }
+    }
+
+    private func delete(_ rec: FuelRecord) {
+        trips.deleteFuel(id: rec.id)
+        trips.syncFuelPrice(settings: settings)
+        toast.show("已删除加油记录")
     }
 
     private var tilesSection: some View {
@@ -106,7 +131,7 @@ struct FuelView: View {
 
     private var addButton: some View {
         Button {
-            showAdd = true
+            editorMode = .add
         } label: {
             Label("记一笔加油", systemImage: "plus")
                 .font(.system(size: 15, weight: .semibold))
@@ -175,63 +200,155 @@ struct FuelView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("加油记录").font(.system(size: 15, weight: .bold))
             if calcs.isEmpty {
-                Text("暂无加油记录").font(.system(size: 13)).foregroundColor(.secondary)
+                EmptyStateView(icon: "fuelpump", title: "还没有加油记录",
+                               message: "记录每次加油后自动计算两次加油之间的实测油耗",
+                               actionTitle: "记一笔加油") {
+                    editorMode = .add
+                }
             } else {
                 ForEach(Array(calcs.reversed())) { r in
-                    HStack(spacing: 8) {
-                        Text(Metrics.mmdd(r.rec.date))
-                            .font(.system(size: 13))
-                            .foregroundColor(.secondary)
-                            .frame(width: 44, alignment: .leading)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(String(format: "%.1f L · ¥%.1f · 单价 %.2f", r.rec.liters, r.rec.liters * r.rec.price, r.rec.price))
-                                .font(.system(size: 14))
-                            Text("里程表 \(Int(r.rec.odo)) km")
-                                .font(.system(size: 11.5))
-                                .foregroundColor(.secondary)
-                        }
-                        Spacer()
-                        if let l = r.l100 {
-                            HStack(spacing: 2) {
-                                Text(String(format: "%.1f", l))
-                                    .font(.system(size: 19, weight: .bold))
-                                    .foregroundColor(DS.accent)
-                                Text("L/100km")
-                                    .font(.system(size: 11))
-                                    .foregroundColor(.secondary)
-                            }
-                        } else {
-                            Text("首次记录").font(.system(size: 11)).foregroundColor(.secondary)
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .glassCard(cornerRadius: 20)
+                    fuelRow(r)
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+
+    private func fuelRow(_ r: FuelCalc) -> some View {
+        HStack(spacing: 6) {
+            Text(Metrics.mmdd(r.rec.date))
+                .font(.system(size: 13))
+                .foregroundColor(.secondary)
+                .frame(width: 44, alignment: .leading)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(String(format: "%.1f L · ¥%.1f · 单价 %.2f", r.rec.liters, r.rec.liters * r.rec.price, r.rec.price))
+                    .font(.system(size: 14))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Text("里程表 \(Int(r.rec.odo)) km")
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.secondary)
+            }
+            Spacer(minLength: 2)
+            if let l = r.l100 {
+                HStack(spacing: 2) {
+                    Text(String(format: "%.1f", l))
+                        .font(.system(size: 19, weight: .bold))
+                        .foregroundColor(DS.accent)
+                    Text("L/100km")
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                }
+            } else {
+                Text("首次记录").font(.system(size: 11)).foregroundColor(.secondary)
+            }
+            Menu {
+                Button {
+                    editorMode = .edit(r.rec)
+                } label: {
+                    Label("编辑", systemImage: "pencil")
+                }
+                Button(role: .destructive) {
+                    pendingDelete = r.rec
+                    showDeleteConfirm = true
+                } label: {
+                    Label("删除", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(.secondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("更多操作：\(Metrics.mmdd(r.rec.date)) 加油记录")
+        }
+        .padding(.leading, 10)
+        .padding(.vertical, 4)
+        .padding(.trailing, 2)
+        .glassCard(cornerRadius: 20)
+        .contextMenu {
+            Button {
+                editorMode = .edit(r.rec)
+            } label: {
+                Label("编辑", systemImage: "pencil")
+            }
+            Button(role: .destructive) {
+                pendingDelete = r.rec
+                showDeleteConfirm = true
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+        }
+    }
 }
 
-struct AddFuelSheet: View {
+struct FuelEditorSheet: View {
     @EnvironmentObject var trips: TripStore
     @EnvironmentObject var settings: SettingsStore
+    @EnvironmentObject var toast: ToastCenter
     @Environment(\.dismiss) private var dismiss
-    @State private var odoText = ""
-    @State private var costText = "300"
-    @State private var priceText = ""
+    let mode: FuelEditorMode
+
+    @State private var date: Date
+    @State private var odoText: String
+    @State private var costText: String
+    @State private var priceText: String
     @State private var hint = ""
     @State private var errorMsg = ""
+
+    init(mode: FuelEditorMode) {
+        self.mode = mode
+        switch mode {
+        case .add:
+            _date = State(initialValue: Date())
+            _odoText = State(initialValue: "")
+            _costText = State(initialValue: "300")
+            _priceText = State(initialValue: "")
+        case .edit(let r):
+            _date = State(initialValue: r.date)
+            _odoText = State(initialValue: String(Int(r.odo.rounded())))
+            _costText = State(initialValue: String(format: "%.0f", r.liters * r.price))
+            _priceText = State(initialValue: String(format: "%.2f", r.price))
+        }
+    }
 
     private var odo: Double? { Double(odoText) }
     private var cost: Double? { Double(costText) }
     private var price: Double? { Double(priceText) }
 
+    private var editingId: UUID? {
+        if case .edit(let r) = mode { return r.id }
+        return nil
+    }
+
+    private var isEdit: Bool { editingId != nil }
+
+    private func neighbors(for o: Double) -> (prev: FuelRecord?, next: FuelRecord?) {
+        let others = trips.fuel.filter { $0.id != editingId }
+        let prev = others.filter { $0.odo < o }.max { $0.odo < $1.odo }
+        let next = others.filter { $0.odo > o }.min { $0.odo < $1.odo }
+        return (prev, next)
+    }
+
+    private func validate() -> String? {
+        guard let o = odo, let c = cost, let p = price else { return "请输入有效数字" }
+        guard o > 0, c > 0, p > 0 else { return "数值需大于 0" }
+        if date > Date().addingTimeInterval(86400) { return "日期不能晚于今天" }
+        let others = trips.fuel.filter { $0.id != editingId }
+        if others.contains(where: { abs($0.odo - o) < 0.001 }) { return "里程与已有记录相同，请检查" }
+        let prev = others.filter { $0.odo < o }.max { $0.odo < $1.odo }
+        let next = others.filter { $0.odo > o }.min { $0.odo < $1.odo }
+        if let p = prev, o <= p.odo { return "里程需大于上一条记录（\(Int(p.odo)) km）" }
+        if let n = next, o >= n.odo { return "里程需小于下一条记录（\(Int(n.odo)) km）" }
+        return nil
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 Section("加油信息") {
+                    DatePicker("日期", selection: $date, displayedComponents: [.date, .hourAndMinute])
                     HStack {
                         Text("里程表读数 (km)")
                         TextField("如 68720", text: $odoText)
@@ -257,31 +374,34 @@ struct AddFuelSheet: View {
                         Text(errorMsg).font(.footnote).foregroundColor(.red)
                     }
                 }
+                if isEdit {
+                    Section {
+                        Button("删除这条记录", role: .destructive) {
+                            if case .edit(let r) = mode {
+                                trips.deleteFuel(id: r.id)
+                                trips.syncFuelPrice(settings: settings)
+                                toast.show("已删除加油记录")
+                                dismiss()
+                            }
+                        }
+                    }
+                }
             }
-            .navigationTitle("记一笔加油")
+            .navigationTitle(isEdit ? "编辑加油记录" : "记一笔加油")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        guard let o = odo, let c = cost, let p = price else {
-                            errorMsg = "请输入有效数字"
-                            return
-                        }
-                        if trips.addFuel(odo: o, cost: c, price: p) {
-                            settings.fuelPrice = (p * 100).rounded() / 100
-                            dismiss()
-                        } else {
-                            errorMsg = "里程表读数需大于上次记录（\(Int(trips.lastOdo)) km）"
-                        }
-                    }
+                    Button("保存") { save() }
                 }
             }
             .onAppear {
                 if odoText.isEmpty { odoText = String(Int(trips.lastOdo + 480)) }
-                if priceText.isEmpty { priceText = String(format: "%.2f", settings.fuelPrice) }
+                if priceText.isEmpty {
+                    priceText = String(format: "%.2f", trips.latestFuelPrice ?? settings.fuelPrice)
+                }
                 updateHint()
             }
             .onChange(of: odoText) { _ in updateHint() }
@@ -290,18 +410,47 @@ struct AddFuelSheet: View {
         }
     }
 
+    private func save() {
+        if let err = validate() {
+            errorMsg = err
+            return
+        }
+        guard let o = odo, let c = cost, let p = price else { return }
+        let pRound = (p * 100).rounded() / 100
+        let liters = ((c / p) * 100).rounded() / 100
+        switch mode {
+        case .add:
+            if trips.addFuel(odo: o, cost: c, price: pRound, date: date) {
+                trips.syncFuelPrice(settings: settings)
+                toast.show("已添加加油记录")
+                dismiss()
+            } else {
+                errorMsg = "里程需大于上次记录（\(Int(trips.lastOdo)) km）"
+            }
+        case .edit(let old):
+            let rec = FuelRecord(id: old.id, date: date, odo: o, liters: liters, price: pRound)
+            if trips.updateFuel(rec) {
+                trips.syncFuelPrice(settings: settings)
+                toast.show("已更新加油记录")
+                dismiss()
+            } else {
+                errorMsg = "保存失败，请检查输入"
+            }
+        }
+    }
+
     private func updateHint() {
         guard let o = odo, let c = cost, let p = price, p > 0, c > 0 else {
             hint = ""
             return
         }
-        let last = trips.lastOdo
-        if o <= last {
-            hint = "里程表读数需大于上次记录（\(Int(last)) km）"
-            return
-        }
         let liters = c / p
-        let l100 = liters / (o - last) * 100
-        hint = String(format: "约 %.2f L · 实测油耗 %.1f L/100km（上次 %.0f km）", liters, l100, last)
+        let prev = neighbors(for: o).prev
+        if let prev = prev, o > prev.odo {
+            let l100 = liters / (o - prev.odo) * 100
+            hint = String(format: "约 %.2f L · 实测油耗 %.1f L/100km（上次 %.0f km）", liters, l100, prev.odo)
+        } else {
+            hint = String(format: "约 %.2f L（首次记录）", liters)
+        }
     }
 }

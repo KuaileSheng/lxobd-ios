@@ -27,11 +27,6 @@ struct DiagView: View {
             }
             .navigationTitle("诊断")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showSettings = true } label: { Image(systemName: "gearshape") }
-                }
-            }
             .alert("清除故障码", isPresented: $showClearConfirm) {
                 Button("取消", role: .cancel) { }
                 Button("清除", role: .destructive) {
@@ -223,7 +218,7 @@ struct DiagView: View {
                 actionLabel("清除故障码", "trash")
             }
             .glassButton()
-            .disabled(!obd.live.connected)
+            .disabled(!obd.live.connected || obd.drivingLocked)
 
             Button {
                 Task { await obd.readFreezeFrame() }

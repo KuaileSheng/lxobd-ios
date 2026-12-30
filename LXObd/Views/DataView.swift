@@ -46,11 +46,6 @@ struct DataView: View {
             }
             .navigationTitle("数据")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showSettings = true } label: { Image(systemName: "gearshape") }
-                }
-            }
         }
     }
 

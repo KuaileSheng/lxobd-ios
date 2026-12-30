@@ -1,11 +1,22 @@
 import SwiftUI
 
-/// 性能测试：0-100 km/h 加速 + 100-0 km/h 刹车距离
+private enum PerfTestKind {
+    case accel
+    case brake
+}
+
+/// 性能测试：0-100 km/h 加速 + 自定义起始速度刹车距离（默认 100-0）
 struct PerformanceView: View {
     @EnvironmentObject var obd: ObdStore
     @EnvironmentObject var settings: SettingsStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.verticalSizeClass) private var vSize
+
+    @State private var pendingTest: PerfTestKind?
+    @State private var showSafety = false
+
+    private var brakeTarget: Int { max(20, min(200, settings.brakeStartSpeed)) }
+    private var brakeBestForTarget: Double { settings.brakeBestBySpeed[String(brakeTarget)] ?? 0 }
 
     var body: some View {
         NavigationStack {
@@ -30,6 +41,40 @@ struct PerformanceView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { Button("完成") { dismiss() } }
             }
+            .alert("性能测试安全提示", isPresented: $showSafety) {
+                Button("取消", role: .cancel) { pendingTest = nil }
+                Button("我已知悉，开始") {
+                    settings.brakeSafetyAck = true
+                    if let p = pendingTest { runTest(p) }
+                    pendingTest = nil
+                }
+            } message: {
+                Text("性能测试仅限封闭道路或安全环境，请遵守交通法规，驾驶员需全程专注路面。")
+            }
+        }
+    }
+
+    private func requestTest(_ kind: PerfTestKind) {
+        if kind == .accel && obd.live.accelArmed {
+            obd.toggleAccel()
+            return
+        }
+        if kind == .brake && obd.live.brakeArmed {
+            obd.toggleBrake()
+            return
+        }
+        if !settings.brakeSafetyAck {
+            pendingTest = kind
+            showSafety = true
+        } else {
+            runTest(kind)
+        }
+    }
+
+    private func runTest(_ kind: PerfTestKind) {
+        switch kind {
+        case .accel: obd.toggleAccel()
+        case .brake: obd.toggleBrake()
         }
     }
 
@@ -75,7 +120,7 @@ struct PerformanceView: View {
                 resultBox("上次", obd.live.accelTime > 0 ? String(format: "%.2f s", obd.live.accelTime) : "—")
             }
             Button {
-                obd.toggleAccel()
+                requestTest(.accel)
             } label: {
                 Text(obd.live.accelArmed ? "取消测试" : "开始 0-100")
                     .font(.system(size: 15, weight: .semibold))
@@ -84,7 +129,7 @@ struct PerformanceView: View {
             }
             .glassButton(prominent: !obd.live.accelArmed)
             .tint(obd.live.accelArmed ? Color.red : DS.accent)
-            .disabled(!obd.live.connected)
+            .disabled(!obd.live.connected || (!obd.live.accelArmed && obd.live.speedKmh > 1))
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -94,11 +139,12 @@ struct PerformanceView: View {
     private var brakeCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("100-0 km/h 刹车距离")
+                Text("\(brakeTarget)-0 km/h 刹车距离")
                     .font(.system(size: 16, weight: .bold))
                 Spacer()
                 Image(systemName: "exclamationmark.octagon").foregroundColor(.orange)
             }
+            brakeSpeedPicker
             Text(brakeStatus)
                 .font(.system(size: 13))
                 .foregroundColor(.secondary)
@@ -106,13 +152,13 @@ struct PerformanceView: View {
                 .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 8) {
-                resultBox("最佳", obd.live.brakeBestM > 0 ? String(format: "%.1f m", obd.live.brakeBestM) : "—")
+                resultBox("最佳", brakeBestForTarget > 0 ? String(format: "%.1f m", brakeBestForTarget) : "—")
                 resultBox("上次", obd.live.brakeTime > 0 ? String(format: "%.1f m", obd.live.brakeDistM) : "—")
             }
             Button {
-                obd.toggleBrake()
+                requestTest(.brake)
             } label: {
-                Text(obd.live.brakeArmed ? "取消测试" : "开始 100-0 刹车")
+                Text(obd.live.brakeArmed ? "取消测试" : "开始 \(brakeTarget)-0 刹车")
                     .font(.system(size: 15, weight: .semibold))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 4)
@@ -124,6 +170,41 @@ struct PerformanceView: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassCard(cornerRadius: DS.Radius.card)
+    }
+
+    private var brakeSpeedPicker: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("起始速度")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.secondary)
+                Spacer()
+                Text("\(brakeTarget) km/h")
+                    .font(DS.num(15))
+                    .monospacedDigit()
+            }
+            HStack(spacing: 6) {
+                ForEach([60, 80, 100, 120], id: \.self) { v in
+                    Button {
+                        settings.brakeStartSpeed = v
+                    } label: {
+                        Text("\(v)")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(settings.brakeStartSpeed == v ? DS.accent : .primary)
+                            .frame(maxWidth: .infinity)
+                            .frame(minHeight: 44)
+                            .glassCapsule()
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("起始速度 \(v) km/h")
+                }
+            }
+            Stepper(value: $settings.brakeStartSpeed, in: 20...200, step: 5) {
+                Text("自定义 \(brakeTarget) km/h").font(.system(size: 13))
+            }
+        }
+        .disabled(obd.live.brakeArmed)
+        .opacity(obd.live.brakeArmed ? 0.5 : 1)
     }
 
     private func resultBox(_ label: String, _ value: String) -> some View {
@@ -163,13 +244,13 @@ struct PerformanceView: View {
         if !l.connected { return "请先连接 OBD 适配器" }
         if l.brakeArmed {
             switch l.brakePhase {
-            case 1: return "请先加速到 100 km/h 以上"
+            case 1: return "请先加速到 \(brakeTarget) km/h 以上"
             case 2: return "已就绪！全力踩下刹车"
             case 3: return String(format: "制动中 %.1f m · %.2f s", l.brakeDistM, l.brakeTime)
             default: return "准备中…"
             }
         }
         if l.brakeTime > 0 { return String(format: "上次 %.1f m · %.2f s", l.brakeDistM, l.brakeTime) }
-        return "点击开始 → 加速到 100 km/h 以上 → 全力刹车到停"
+        return "点击开始 → 加速到 \(brakeTarget) km/h 以上 → 全力刹车到停"
     }
 }
